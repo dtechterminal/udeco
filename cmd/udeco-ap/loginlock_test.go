@@ -323,7 +323,7 @@ func TestLoginLockFollowsDeviceSSH(t *testing.T) {
 // locks it again in observe mode.
 func TestLoginLockHandBack(t *testing.T) {
 	stdLog(t)
-	h := newHarness(t, func(c *Config, o *options) { c.Takeover, c.Apply = true, true })
+	h := newHarness(t, func(c *Config, o *options) { c.Takeover, c.Apply, o.holdObserve = true, true, true })
 	s := newLockSys(h.sys)
 	h.a.o.newSys = func(decosys.Options) sysManager { return s }
 	h.ctl.stamp = 1_700_000_000_000 // a real controller's replies carry its time

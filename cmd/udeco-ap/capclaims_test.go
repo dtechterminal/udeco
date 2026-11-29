@@ -38,7 +38,7 @@ func TestConfigMdnsBridgeAndHotspot2(t *testing.T) {
 // keys; SNMPv3 (fw_caps 0x4000) in both modes. A drop to observe clears
 // every takeover bit, fw2_caps included, and keeps SNMPv3.
 func TestTakeoverClaimsAndDropClearsFW2(t *testing.T) {
-	h := newHarness(t, func(c *Config, o *options) { c.Takeover = true })
+	h := newHarness(t, func(c *Config, o *options) { c.Takeover, o.holdObserve = true, true })
 	h.start()
 	eventually(t, "takeover claims", func() bool {
 		m := h.ctl.last()

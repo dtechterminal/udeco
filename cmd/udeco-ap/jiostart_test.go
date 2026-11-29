@@ -56,7 +56,7 @@ sleep() {
 `
 	os.WriteFile(filepath.Join(d, "guard.conf"), []byte(conf), 0o644)
 	cmd := exec.Command("sh", filepath.Join(repotest.Root(t), filepath.FromSlash(jioStart)), "guard")
-	cmd.Env = append(os.Environ(), "UDECO_D="+d, "UDECO_R="+r, "UDECO_UPTIME="+up)
+	cmd.Env = append(os.Environ(), "UDECO_D="+d, "UDECO_R="+r, "UDECO_UPTIME="+up, "UDECO_A="+t.TempDir())
 	done := make(chan error, 1)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

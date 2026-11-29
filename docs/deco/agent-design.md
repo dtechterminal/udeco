@@ -207,7 +207,9 @@ PID, start log). Tests use fakes for wl/decosys/bcmwifi and an in-process contro
 **Paths.** Session state (`state.json`, `system_cfg.txt` + 5 history copies, `unhandled.json`, SSH host
 keys) in `/tp_data/udeco/session` (0700). bcmwifi last-good in `/tp_data/udeco/state`. Persistent markers in
 `/tp_data/udeco`: `force-observe`, `events.log` (64 KB ring), `boot_id`. ramfs `/tmp/udeco`:
-`agent.lock`, `udeco-ap.pid`, `starts` (crash-loop log, uptime seconds), bcmwifi run files. PATH is set to
+`agent.lock`, `udeco-ap.pid`, `starts` (crash-loop log, uptime seconds), `inform-ok` (the uptime second of
+the last answered inform), `observe-logged` (the boot id whose forced-observe event is in `events.log`),
+bcmwifi run files. PATH is set to
 `/usr/sbin:/usr/bin:/sbin:/bin` at start (cron's PATH lacks /usr/sbin).
 
 **Config.** Exactly the §3.5 keys, unknown keys and trailing data rejected. Extra validation: `inform_url`
@@ -246,11 +248,16 @@ plan (so bcmwifi folds it in) and after a successful apply, at startup when adop
 change. Provisioning is triggered by a changed system_cfg (sha256 of `system_cfg.txt`), not by cfgversion
 alone (the controller may bump cfgversion in mgmt_cfg before it sends the new system_cfg).
 
-**Hand-back.** An Apply error, or a Rollback that returns `ErrNoBaseline` or leaves no agent hostapd conf,
-means Wi-Fi is TP-Link's again: `decosys.Restore`, mode -> observe, persistent marker
-`/tp_data/udeco/force-observe` (a restarted agent stays in observe, across reboots, until the marker is removed;
-§3.7; `Restore` also puts TP-Link's reset-button handler and QoS back and removes the inbound fence),
-loud log and event. An Apply error after which the agent still owns Wi-Fi
+**Hand-back.** Never while the controller answers: an inform answered within `controllerWindow` (600 s,
+`cmd/udeco-ap/reach.go`; this run or an earlier one of the boot, `/tmp/udeco/inform-ok`) keeps the takeover
+whatever an Apply or Rollback did. An Apply error, or a Rollback that returns `ErrNoBaseline` or leaves no
+agent hostapd conf, then only logs an event: bcmwifi/mtkwifi rolled Wi-Fi back to last-good, or, when no
+last-good came up, the radios run the vendor's Wi-Fi until the next provision; the agent keeps its services
+stopped, its fence and ports, and the failed system_cfg stays unacknowledged, so the controller provisions
+again. Only with no inform answered for the whole window does that mean Wi-Fi is TP-Link's again:
+`decosys.Restore`, mode -> observe, persistent marker `/tp_data/udeco/force-observe` (§3.7; `Restore` also
+puts TP-Link's reset-button handler and QoS back and removes the inbound fence), loud log and event; the
+marker lasts until the controller answers again (Persistent observe marker, below). An Apply error after which the agent still owns Wi-Fi
 (rolled back to last-good) keeps takeover; that system_cfg is retried once when the controller sends it again
 (§3.7, cfgversion), otherwise not until another arrives.
 "Owns Wi-Fi" is read from bcmwifi's hostapd confs (`RunDir/hapd-wlN.conf`; the agent takes the names from `bcmwifi.ConfPath` and `bcmwifi.Primaries`), see open items.
@@ -259,7 +266,10 @@ so its services are restored too.
 
 **Crash loop.** 5 starts within 10 min of `/proc/uptime` (start log on ramfs, so it restarts with the boot)
 -> forced observe, and with `takeover` configured the persistent marker is written; TP-Link services an
-earlier run stopped stay stopped (observe never restores).
+earlier run stopped stay stopped (observe never restores). Not when an earlier run of the boot had an inform
+answered within `controllerWindow` (`/tmp/udeco/inform-ok`): then the start only waits 60 s
+(`crashBackoff`) and takes over as configured. The forced-observe event reaches `events.log` once a boot
+(`/tmp/udeco/observe-logged`); every start logs it.
 
 **SIGTERM.** Informing stops; the worker finishes the job it is in (jobs run on a context SIGTERM does not
 cancel, so an apply is never cut between stopping TP-Link's hostapd and starting ours); no Rollback, no
@@ -487,9 +497,15 @@ counts changed, one line: `self-check: foreign state since start: <kind>=<n> ...
 (an earlier boot) are dropped. Wall-clock times before 2026-01-01 count as unsynced
 (`device.ClockSane`): session history copies are skipped and event lines are prefixed `unsynced`.
 
-**Persistent observe marker.** A hand-back (Apply error that left Wi-Fi with TP-Link) or a crash loop with
-`takeover` configured writes `/tp_data/udeco/force-observe` (reason, one line). While it exists the agent
-starts in observe mode, across reboots. To leave it (after fixing the cause):
+**Persistent observe marker.** A hand-back (Apply error that left Wi-Fi with TP-Link, with no inform
+answered for `controllerWindow`), a crash loop with `takeover` configured and no inform answered within the
+window, or the Garage's gateway guard (second reboot strike, never while the agent's last answered inform is
+within the window: `deploy/jio-start.sh` `INFORM_WINDOW`) writes `/tp_data/udeco/force-observe` (reason, one
+line). While it exists the agent starts in observe mode, across reboots, but only until the controller
+answers: with `takeover` configured, the first answered inform moves the marker aside to
+`force-observe.cleared-<unix s>`, logs an event and ends the agent (exit 0) so its supervisor starts it again
+in takeover (no live switch: the takeover handles are built at the start). A marker that cannot be moved
+keeps the agent observing rather than restarting in a loop. To leave it by hand:
 
     rm /tp_data/udeco/force-observe; kill $(cat /tmp/udeco/udeco-ap.pid)
 

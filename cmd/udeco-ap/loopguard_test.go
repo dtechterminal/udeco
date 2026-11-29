@@ -57,7 +57,7 @@ func (s restoringSys) Restore(ctx context.Context) error {
 func TestDropToObserveForgetsLoopGuardPorts(t *testing.T) {
 	h := newHarness(t, func(c *Config, o *options) { c.Takeover = true })
 	f := writeLoopRecord(t, h.root, "eth0 fdb\n")
-	h2 := newHarness(t, func(c *Config, o *options) { c.Takeover = true; o.root = h.root })
+	h2 := newHarness(t, func(c *Config, o *options) { c.Takeover, o.holdObserve = true, true; o.root = h.root })
 	h2.col.snap = func() *apstate.Snapshot { return twoPorts(true, false) } // eth0 out, carrier on both
 	h2.a.o.newSys = func(decosys.Options) sysManager { return restoringSys{h2.sys, f} }
 	if h2.a.topo.removed["eth0"] != "fdb" {

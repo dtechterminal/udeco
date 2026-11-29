@@ -212,6 +212,12 @@ type options struct {
 	base         string // device dir of the config (/tp_data/udeco)
 	runDir       string // device run dir (/tmp/udeco)
 	forceObserve string // non-empty: start in observe mode whatever the config says (why)
+	// reachWindow replaces controllerWindow (tests; < 0: the controller
+	// never counts as reachable, reach.go)
+	reachWindow time.Duration
+	// holdObserve: a forced observe outlasts answered informs (tests of
+	// the observe state after a drop; reach.go releaseObserve)
+	holdObserve  bool
 	run          runner
 	col          collector
 	newSys       func(decosys.Options) sysManager
@@ -256,6 +262,8 @@ type agent struct {
 
 	x                              *device.Session
 	sessDir, statePath, sysCfgPath string
+	reach                          reachState // the last answered inform (reach.go)
+	releaseFailed                  bool       // releaseObserve could not move the marker (logged once)
 	sa                             *device.SSHAdopt
 	adopt                          chan device.AdoptRequest
 
@@ -435,6 +443,7 @@ func newAgent(cfg *Config, o options) (*agent, error) {
 	}
 	a.takeover.Store(cfg.Takeover && o.forceObserve == "")
 	a.loadCounters()
+	a.loadReach() // an earlier run's last answered inform (reach.go)
 
 	a.sessDir = a.dev(filepath.Join(o.base, sessionSub))
 	if err := os.MkdirAll(a.sessDir, 0o700); err != nil {
@@ -537,6 +546,9 @@ func (a *agent) run(parent context.Context) error {
 		a.provisionIfNew("startup")
 	}
 	a.loop(ctx)
+	// the loop also ends on its own (releaseObserve, reach.go): the other
+	// goroutines stop with ctx
+	cancel(nil)
 	// no login lock left behind (loginlock.go): released at once, not
 	// after the wait below, which a hung job can make endless
 	a.lockStop()
@@ -915,6 +927,11 @@ func (a *agent) loop(ctx context.Context) {
 		}
 		if good {
 			errs = 0
+			a.informAnswered()
+			// a forced observe lasts until the controller answers (reach.go)
+			if a.releaseObserve() {
+				return
+			}
 		} else {
 			errs++
 		}

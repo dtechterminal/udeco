@@ -21,7 +21,9 @@
 #   - Gateway silent for REBOOT_AFTER s, and the unit up for at least
 #     MIN_UPTIME s: reboots. On the second guard reboot in a row it writes
 #     $D/force-observe first, so the agent comes back observing and leaves
-#     the unit's own settings alone.
+#     the unit's own settings alone; never while the agent's last answered
+#     inform ($A/inform-ok) is less than INFORM_WINDOW s old. The agent
+#     moves the marker aside itself once the controller answers again.
 #   - Gateway answering for HEALTHY_AFTER s: confirms the running build
 #     (good.md5), drops udeco-ap.json.prev (it belongs to the build no
 #     longer confirmed) and clears the reboot strikes. Each installed build
@@ -45,6 +47,7 @@
 # --driver installs it, keeping the one it replaces as $D/mt7603wpa3.ko.gz.prev.
 D=${UDECO_D:-/flash2/udeco}
 R=${UDECO_R:-/tmp/udeco-bin}
+A=${UDECO_A:-/tmp/udeco} # the agent's run directory
 UP=${UDECO_UPTIME:-/proc/uptime}
 IPT=${UDECO_IPT:-/pfrm2.0/bin}
 
@@ -80,6 +83,7 @@ guard() {
 	REBOOT_AFTER=480
 	MIN_UPTIME=1200
 	HEALTHY_AFTER=1800
+	INFORM_WINDOW=600 # the agent's controllerWindow (cmd/udeco-ap reach.go)
 	REBOOT="reboot"
 	[ -f $D/guard.conf ] && . $D/guard.conf
 	exec 8>$R/guard.lock
@@ -165,9 +169,16 @@ guard() {
 			if [ $down -ge $REBOOT_AFTER ] && [ $now -ge $MIN_UPTIME ]; then
 				s=$(($(cat $D/guard.strikes 2>/dev/null || echo 0) + 1))
 				echo $s > $D/guard.strikes
+				# the agent's last answered inform (uptime s): the
+				# controller answered lately, so no marker
+				ok=$(cut -d. -f1 $A/inform-ok 2>/dev/null)
 				if [ $s -ge 2 ] && [ ! -f $D/force-observe ]; then
-					echo "$(date '+%Y-%m-%dT%H:%M:%S') guard: gateway $GW silent through $s reboots" > $D/force-observe
-					event "force-observe written (strike $s)"
+					if [ -n "$ok" ] && [ $((now - ok)) -lt $INFORM_WINDOW ]; then
+						event "force-observe not written (strike $s): the agent's last inform was answered $((now - ok))s ago"
+					else
+						echo "$(date '+%Y-%m-%dT%H:%M:%S') guard: gateway $GW silent through $s reboots" > $D/force-observe
+						event "force-observe written (strike $s)"
+					fi
 				fi
 				event "REBOOT: gateway $GW silent ${down}s (strike $s)"
 				sync

@@ -155,8 +155,11 @@ while it has any limit, and back on when none are left. Details are in
   the controller stays reachable.
 - **One copy.** A second agent exits at once.
 - **Rollback.** A failed apply first retries the last good config. If that
-  fails too, Wi-Fi goes back to TP-Link with every SSID restored, and the
-  agent drops to observe mode.
+  fails too, the radios run TP-Link's Wi-Fi with every SSID restored, but
+  while the controller answers (an inform answered in the last 10 min) the
+  agent keeps the takeover and applies the next provision. Only a controller
+  silent for 10 min makes it hand the unit back and drop to observe mode,
+  and the controller's next answer ends that observe mode again.
 - **Reboot cause.** `/tp_data/udeco/alive` records whether the last boot ended
   with a clean stop, so an unexplained reboot shows up in `events.log`.
 - **Persistence.** The agent and its config live on flash in `/tp_data/udeco`.

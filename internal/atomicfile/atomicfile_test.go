@@ -145,7 +145,8 @@ func TestWriteFailure(t *testing.T) {
 
 // renameSites are the Go files, other than tests, that call os.Rename, and
 // how often: Write, the three writers the package comment names and the
-// one rename that replaces nothing (a corrupt state file moved aside). A
+// renames that replace nothing (a corrupt state file, a cleared marker
+// moved aside). A
 // new temp-and-rename written out by hand fails here; it should call Write
 // (or be added with its reason).
 var renameSites = map[string]int{
@@ -154,6 +155,7 @@ var renameSites = map[string]int{
 	"internal/decosys/cron.go":          2, // the temporary file is in the state directory on purpose
 	"cmd/udeco-ap/users.go":             1, // replaceKeepMode: the target's mode goes on the temporary file first
 	"internal/device/session.go":        1, // LoadRecover moves a corrupt state file aside: not a replace
+	"cmd/udeco-ap/reach.go":             1, // releaseObserve moves the force-observe marker aside: not a replace
 }
 
 func TestRenameSites(t *testing.T) {

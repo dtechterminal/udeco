@@ -105,7 +105,7 @@ func TestQuickScan6GHz(t *testing.T) {
 // longer claim RF_SCAN (wifi_caps bit 4); takeover claimed it. The same
 // holds for every other bit that needs the agent to own Wi-Fi.
 func TestDropToObserveClearsRFScan(t *testing.T) {
-	h := newHarness(t, func(c *Config, o *options) { c.Takeover = true })
+	h := newHarness(t, func(c *Config, o *options) { c.Takeover, o.holdObserve = true, true })
 	h.start()
 	eventually(t, "RF_SCAN claimed in takeover", func() bool {
 		m := h.ctl.last()
