@@ -18,6 +18,15 @@
   forgets it.
 - `cmd/udeco-ap/uplink.go`: a watcher reads `/sys/class/net/<uplink>/carrier` every second for the
   tracked uplink port (topology.go).
+  - No uplink port known yet (no reading showed the gateway on a port, nor a lone port with
+    carrier): every Ethernet port of the last reading is read, and no carrier on any of them is a
+    lost uplink, with the same timers, waits, events and key. This is the case of a unit whose
+    PHYs were off before the agent ever saw a link (smartipd's power-down after a gateway outage,
+    interference-audit B6): without it the hold never fired and the SSIDs stayed up with no
+    backhaul. It cannot take a wirelessly meshed unit's SSIDs down: under the takeover there is no
+    wireless backhaul (the Decos are wired, `wlX1` is kept BSS down, no VWIRE is claimed), so a
+    unit with every port dark has no path at all. Once a port has carrier and the gateway is seen
+    there, it is the tracked uplink as before.
   - No carrier for 5 s: SSIDs down. Carrier again for 10 s (a shorter return changes nothing):
     SSIDs up.
   - Never during a Wi-Fi apply or rollback, nor while a takeover hold stands (a TP-Link Wi-Fi
@@ -51,6 +60,11 @@
     red blink is back after Unlocate while the hold still stands.
   - The hand-back to TP-Link and the agent's stop put `conn` back to `online` (the stop leaves the
     SSIDs as they are, as every stop leaves the Wi-Fi).
+  - A controller unreachable (no inform answered for 600 s, `cmd/udeco-ap/ctlloss.go`) sets
+    `offline`, steady red, distinct from the hold's blink; the hold wins over it (`ap-lost` while
+    both stand; lifting the hold shows `offline` while the controller is still lost), LED off and
+    locate win over both as above, and the first answered inform puts `online` back. Without it the
+    LED kept whatever conn-indicator set last before the takeover stopped it, often steady green.
   - A failed `ubus` call is logged and never fails the hold, nor stands in the way of raising the
     SSIDs; an `online` that failed at the lifting is put right by the next LED on, the hand-back or
     the stop.

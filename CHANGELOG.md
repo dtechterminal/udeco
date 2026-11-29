@@ -13,6 +13,44 @@ How sure each feature is:
 - **Partial:** works, with a named gap.
 - **Not possible:** this hardware or its software can't do it.
 
+## Unreleased
+
+A gateway outage can no longer leave the Decos dark and stuck in takeover.
+
+- **Before:** when the UCG lost its fibre, TP-Link's smartipd (kept as the
+  unit's DHCP client) failed its DHCP check on the master and powered the
+  Ethernet PHYs off (`ethctl ethX phy-power down`). Under the takeover
+  nothing powered them up again (awnd and TP-Link's other recovery are
+  stopped), across reboots too, until a factory reset. The agent only
+  reported it. With no uplink port ever learnt, the uplink-loss hold never
+  fired, so the SSIDs stayed up with no backhaul. The LED kept the last
+  state conn-indicator had set (steady green). And a Deco never handed
+  itself back to TP-Link on a lost controller alone.
+- **Now:**
+  - Once no `ethctl … phy-power` runs and no boot script or upgrade is in
+    flight, a port smartipd powered down (its log line or its ethctl child)
+    that still has no carrier 30 s later and that `ethctl <port>
+    phy-power` reports powered down gets `ethctl <port> phy-power up`, at
+    most once per port every 5 min (an ALERT and an event).
+  - With no uplink port known, no carrier on any Ethernet port counts as a
+    lost uplink (same timers, waits and `uplink_ssid_down` key).
+  - No inform answered for 10 min turns the LED steady red (TP-Link's
+    conn `offline`); the uplink-loss blink, LED off and locate win over it,
+    and the next answered inform puts it back.
+  - New keys `controller_loss` (default true) and `controller_loss_s`
+    (900 s; 600-86400), Deco takeover only, refused on jio-mtk: no inform
+    answered for that long hands the unit back to TP-Link (its Wi-Fi,
+    services and recovery; the login lock and both fences come down) and
+    drops to observe with the reason in `force-observe`. Observe mode keeps
+    informing, and the first answered inform brings the takeover back,
+    after a reboot too. Never while an inform was answered within 600 s;
+    the silence counts from the later of the last answer and this run's
+    boot gate.
+
+**Built:** tested in code (fake ethctl and /proc, the reach rules with a
+fake controller, the LED states); not yet seen through a gateway outage on
+a unit.
+
 ## v0.3.8 (2026-11-29)
 
 A power cut can no longer stop the Garage agent for good.

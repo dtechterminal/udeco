@@ -284,8 +284,12 @@ func (a *agent) tick(ctx context.Context) {
 		a.syncUsers(w.users, false)
 	}
 	defer a.selfCheck()
+	a.controllerLEDTick(ctx) // the controller's reach on the LED (ctlloss.go)
 	if hold != "" {
 		return // neither apply nor repair nor health rollback while TP-Link rebuilds or flashes
+	}
+	if a.controllerLossTick(ctx) {
+		return // handed back to TP-Link after a sustained controller silence (ctlloss.go)
 	}
 	if w.enforced && w.pending != nil {
 		pv := *w.pending
@@ -556,8 +560,9 @@ func (a *agent) dropToObserve(ctx context.Context, why string) {
 	m := filepath.Join(a.o.base, observeMarker)
 	a.event(fmt.Sprintf("!!!!! Wi-Fi is back with TP-Link (%s): restoring TP-Link's services and dropping to OBSERVE mode until %s is removed !!!!!", why, m))
 	a.takeover.Store(false)
-	a.portsRestore(ctx) // the LAN ports back on the untagged LAN (ports.go)
-	a.siteApply()       // site SSH logins end with the takeover (sitessh.go)
+	a.ctlShown.Store(false) // the hand-back puts the LED's conn state back (bcmwifi)
+	a.portsRestore(ctx)     // the LAN ports back on the untagged LAN (ports.go)
+	a.siteApply()           // site SSH logins end with the takeover (sitessh.go)
 	a.worker.applied, a.worker.pending, a.worker.full = nil, nil, nil
 	a.ftDrop() // no more FT-SAE key holders to announce (ftsae.go)
 	a.policy.Store(nil)

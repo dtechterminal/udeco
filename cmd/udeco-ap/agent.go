@@ -268,6 +268,7 @@ type agent struct {
 	adopt                          chan device.AdoptRequest
 
 	takeover atomic.Bool // current mode: false = observe
+	ctlShown atomic.Bool // the LED shows the controller unreachable (worker; ctlloss.go)
 	shed     atomic.Bool // R4: memory is short, no scans and no steering
 	events   *eventLog
 	alive    aliveState                 // the alive record on flash (alive.go)
@@ -507,6 +508,7 @@ func (a *agent) run(parent context.Context) error {
 	if err := a.waitGate(ctx); err != nil {
 		return err
 	}
+	a.markReachStart() // the controller's silence counts from here at the earliest (reach.go)
 	if !a.takeover.Load() {
 		a.observeLoopGuardRestore(ctx)
 		a.observeFlowCacheRestore(ctx)
@@ -928,6 +930,7 @@ func (a *agent) loop(ctx context.Context) {
 		if good {
 			errs = 0
 			a.informAnswered()
+			a.controllerBack() // the controller-loss LED goes (ctlloss.go)
 			// a forced observe lasts until the controller answers (reach.go)
 			if a.releaseObserve() {
 				return

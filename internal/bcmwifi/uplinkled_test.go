@@ -221,3 +221,97 @@ func TestUplinkLossLEDDryRun(t *testing.T) {
 	}
 	wantLED(t, f, "dry-run")
 }
+
+const connOffline = `ubus call leds conn {"state":"offline"}`
+
+// The controller unreachable shows as conn offline (steady red), under the
+// uplink-loss blink: ap-lost while both stand, offline again when the hold
+// lifts with the controller still lost, online only when neither stands.
+// LED on keeps it; LED off and locate win over it as over the hold; each
+// state change is one call. The hand-back clears it (TP-Link's
+// conn-indicator drives the LED again), and HandBack hands Wi-Fi back
+// whatever last-good holds.
+func TestControllerLossLED(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeDev(t)
+	a := newTestApplier(f, false)
+	applyOK(t, a, twoSSIDs())
+	f.reset()
+	if err := a.ControllerLost(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	wantLED(t, f, "controller lost", connOffline)
+	if err := a.ControllerLost(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	wantLED(t, f, "lost again: no call")
+	if err := a.LED(ctx, LEDOn); err != nil {
+		t.Fatal(err)
+	}
+	wantLED(t, f, "LED on while lost", connOffline, ledLit)
+	if err := a.SSIDsDown(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	wantLED(t, f, "hold while lost", connLost)
+	if err := a.ControllerLost(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	wantLED(t, f, "controller back during the hold: the blink stays")
+	if err := a.ControllerLost(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	wantLED(t, f, "controller lost during the hold: the blink stays")
+	if err := a.SSIDsDown(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	wantLED(t, f, "hold lifted, controller still lost", connOffline)
+	for _, m := range []string{LEDOff, LEDLocate, LEDLocateOff} {
+		if err := a.LED(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantLED(t, f, "LED off and locate while lost", ledDark, ledLit, `ubus call leds zigbee {"state":"identifying"}`,
+		`ubus call leds zigbee {"state":"done"}`, ledDark)
+	if err := a.ControllerLost(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	wantLED(t, f, "controller back", connOnline)
+
+	// the stop and the hand-back leave online
+	if err := a.ControllerLost(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	f.reset()
+	a.ReleaseLED(ctx)
+	wantLED(t, f, "stop while lost", connOnline)
+	if err := a.ControllerLost(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ControllerLost(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	f.reset()
+	if err := a.HandBack(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ledCalls(f)[len(ledCalls(f))-1] != connOnline {
+		t.Errorf("hand-back: leds calls %q", ledCalls(f))
+	}
+	f.reset()
+	if err := a.ControllerLost(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	wantLED(t, f, "lost after the hand-back: a new state", connOffline)
+
+	// a failed call is returned, and the next try makes it again
+	f.failOn = func(argv []string) bool { return len(argv) >= 4 && argv[0] == "ubus" && argv[3] == "conn" }
+	if err := a.ControllerLost(ctx, false); err == nil {
+		t.Error("failed leds call not returned")
+	}
+	f.failOn = nil
+	f.reset()
+	if err := a.ControllerLost(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	wantLED(t, f, "retried after a failure", connOnline)
+}

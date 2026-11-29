@@ -8,8 +8,11 @@ package main
 // it brings them back when the uplink returns. Here:
 //
 //   - the tracked uplink port (topology.go) is read every uplinkPoll
-//     (/sys/class/net/<port>/carrier); without carrier for uplinkLostAfter
-//     the SSIDs go down (bcmwifi.SSIDsDown: `wl bss down` on every BSS the
+//     (/sys/class/net/<port>/carrier); while none is known (no reading
+//     showed the gateway on a port, nor a lone port with carrier: the PHYs
+//     were off from the start, decosys phy.go) every Ethernet port of the
+//     last reading is, and no carrier on any of them is a lost uplink;
+//     without carrier for uplinkLostAfter the SSIDs go down (bcmwifi.SSIDsDown: `wl bss down` on every BSS the
 //     agent serves; no radio restart, hostapd keeps running, and Plan,
 //     Tick, every apply and Verify keep them down while the hold lasts);
 //   - with carrier again for uplinkBackAfter they come back up;
@@ -31,6 +34,12 @@ package main
 // uplink_ssid_down false turns it off: it is the one behaviour here that
 // takes the unit's own Wi-Fi away, so it has a key. Deco only (the
 // Garage's Wi-Fi backend has no hold).
+//
+// No carrier on any port is no uplink at all under the takeover: the Decos
+// run on wired backhaul (agent-design.md §1), the agent keeps TP-Link's
+// mesh backhaul vif wlX1 BSS down and claims no wireless uplink (wifi_caps
+// has no VWIRE), so a unit with every Ethernet port dark reaches neither
+// the network nor the controller over Wi-Fi.
 
 import (
 	"context"
@@ -188,6 +197,13 @@ func (a *agent) uplinkPass(now time.Time) {
 	carrier, ok := false, false
 	if dev != "" {
 		carrier, ok = a.o.carrier(dev)
+	} else if p := a.topo.wired.Load(); p != nil && len(*p) > 0 {
+		// no uplink known: any wired port with carrier counts as one
+		dev = "port unknown (" + strings.Join(*p, ", ") + ")"
+		for _, port := range *p {
+			c, k := a.o.carrier(port)
+			ok, carrier = ok || k, carrier || c && k
+		}
 	}
 	if !ok {
 		g.lostAt, g.backAt, g.last = time.Time{}, time.Time{}, time.Time{}

@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/dtechterminal/udeco/internal/decosys"
 	"github.com/dtechterminal/udeco/internal/repotest"
 )
 
@@ -262,6 +263,17 @@ func TestDocsUplinkLoss(t *testing.T) {
 		{docReadme, "`\"uplink_gateway_down\": true` also counts a gateway unanswered for " + u.s(gwDownAfter) + ".", true},
 		{docDesign, "every served SSID goes `wl bss down` after " + u.s(uplinkLostAfter) + " without carrier on the tracked uplink port and back up after " + u.s(uplinkBackAfter) + " of carrier,", true},
 		{docDesign, "a gateway unanswered by the agent's own ICMP echo for " + u.s(gwDownAfter) + " also counts as a lost uplink", true},
+	})
+}
+
+// The undo of smartipd's PHY power-down (decosys phy.go) and the
+// controller-loss LED (ctlloss.go), as the documents give their numbers.
+func TestDocsPHYAndControllerLoss(t *testing.T) {
+	u := docUnits{t}
+	checkDocClaims(t, []docClaim{
+		{docReadme, "has no link " + u.s(decosys.DefaultPHYSettle) + " later and that `ethctl` reports powered down is powered up again, at most once per port every " + u.min(decosys.DefaultPHYRetry) + ".", true},
+		{docReadme, "With no inform answered for " + u.min(controllerWindow) + " the LED turns steady red", true},
+		{docNotes + "uplink-loss.md", "A controller unreachable (no inform answered for " + u.s(controllerWindow) + ",", true},
 	})
 }
 

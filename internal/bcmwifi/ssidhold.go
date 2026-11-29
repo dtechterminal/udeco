@@ -51,7 +51,8 @@ func (a *Applier) SSIDsDown(ctx context.Context, down bool) error {
 			}
 		}
 	}
-	led := map[bool]string{true: connStateLost, false: connStateOnline}[down]
+	// lifted: online, or the controller-loss red (uplinkled.go)
+	led := a.connState()
 	if a.o.DryRun {
 		a.logPlan(fmt.Sprintf("dry-run SSIDs down=%t", down), Plan{Steps: st})
 		a.setConn(ctx, led)

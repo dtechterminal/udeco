@@ -158,6 +158,18 @@ func TestConfigErrorTexts(t *testing.T) {
 		{base + `,"platform":"x"`, `config: platform "x": want "" (Deco) or "jio-mtk"`},
 		{base + `,"sshd_port":22`, `config: sshd_port 22: want 1-65535 and never 22 (the unit's own dropbear)`},
 		{lt + `,"takeover":true,"apply":true,"login_lock_failopen_s":59`, `config: login_lock_failopen_s 59: want 60-3600 seconds (default 600)`},
+		// controller loss (ctlloss.go): Deco takeover only, never under
+		// controllerWindow
+		{lt + `,"takeover":true,"controller_loss":false`, `config: controller_loss is not supported on platform jio-mtk`},
+		{lt + `,"takeover":true,"controller_loss_s":900`, `config: controller_loss_s is not supported on platform jio-mtk`},
+		{base + `,"controller_loss":true`, `config: controller_loss and controller_loss_s need takeover (observe mode never changes the unit)`},
+		{base + `,"controller_loss_s":900`, `config: controller_loss and controller_loss_s need takeover (observe mode never changes the unit)`},
+		{base + `,"takeover":true,"controller_loss_s":599`, `config: controller_loss_s 599: want 600-86400 seconds (default 900)`},
+		{base + `,"takeover":true,"controller_loss_s":86401`, `config: controller_loss_s 86401: want 600-86400 seconds (default 900)`},
+		{base + `,"takeover":true,"controller_loss":false,"controller_loss_s":900`, `config: controller_loss_s needs controller_loss (not false)`},
+		{base + `,"takeover":true,"controller_loss":false`, ``},
+		{base + `,"takeover":true,"controller_loss_s":600`, ``},
+		{base + `,"takeover":true,"controller_loss":true,"controller_loss_s":86400`, ``},
 	} {
 		_, err := parseConfig([]byte("{" + c.js + "}"))
 		switch {
@@ -185,6 +197,7 @@ func TestSecondsKeys(t *testing.T) {
 		{portsConfirmKey, (*Config).portsConfirm},
 		{portsLossKey, (*Config).portsLoss},
 		{loginLockFailOpenKey, (*Config).loginLockFailOpen},
+		{controllerLossKey, func(c *Config) time.Duration { return controllerLossKey.of(c.ControllerLossS) }},
 	} {
 		k := c.k
 		if k.min <= 0 || k.def < k.min || k.def > k.max {
@@ -244,7 +257,7 @@ func TestDocsSecondsKeys(t *testing.T) {
 		}
 	}
 	keys := docSection(t, "docs/deco/agent-design.md", "### 3.5 cmd/udeco-ap")
-	for _, k := range []secondsKey{pc, pl, ll} {
+	for _, k := range []secondsKey{pc, pl, ll, controllerLossKey} {
 		if p := fmt.Sprintf("`%s` (seconds, %d-%d, default %d;", k.name, k.min, k.max, k.def); !strings.Contains(keys, p) {
 			t.Errorf("docs/deco/agent-design.md 3.5 does not have %q", p)
 		}
@@ -620,5 +633,40 @@ func TestConfigGarageFTAlias(t *testing.T) {
 		if c.FT != tc.ft || (len(c.deprecations()) > 0) != tc.depr {
 			t.Errorf("%s: ft %v, deprecations %q; want ft %v, a deprecation %v", tc.json, c.FT, c.deprecations(), tc.ft, tc.depr)
 		}
+	}
+}
+
+// controller_loss_s can never be shorter than the window in which an
+// answered inform means the controller is reachable (reach.go): its
+// minimum is controllerWindow, and the accessor holds to it even for a
+// value validate would refuse. The documents give its numbers.
+func TestControllerLossKey(t *testing.T) {
+	k := controllerLossKey
+	if time.Duration(k.min)*time.Second != controllerWindow {
+		t.Errorf("%s minimum %d s, controllerWindow %s", k.name, k.min, controllerWindow)
+	}
+	for v, want := range map[int]time.Duration{0: 900 * time.Second, 1: controllerWindow, 599: controllerWindow, 600: 600 * time.Second, 3600: time.Hour} {
+		if got := (&Config{ControllerLossS: v}).controllerLossAfter(); got != want {
+			t.Errorf("%s %d: %s, want %s", k.name, v, got, want)
+		}
+	}
+	off := false
+	for _, c := range []struct {
+		c    Config
+		want bool
+	}{
+		{Config{Takeover: true}, true},
+		{Config{Takeover: true, ControllerLoss: new(bool)}, false},
+		{Config{Takeover: true, ControllerLoss: &off}, false},
+		{Config{}, false},
+		{Config{Takeover: true, Platform: PlatformJio}, false},
+	} {
+		if got := c.c.controllerLoss(); got != c.want {
+			t.Errorf("%+v: controllerLoss %v, want %v", c.c, got, c.want)
+		}
+	}
+	readme := flat(repotest.Read(t, "README.md"))
+	if p := fmt.Sprintf("`%s` (%d s by default, never under %d min)", k.name, k.def, k.min/60); !strings.Contains(readme, p) {
+		t.Errorf("README.md does not have %q", p)
 	}
 }
