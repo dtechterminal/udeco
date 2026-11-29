@@ -36,8 +36,9 @@ func mode(t *testing.T, p string) os.FileMode {
 	return fi.Mode().Perm()
 }
 
-// Write is os.WriteFile to the temporary name and os.Rename, nothing
-// more: the content, the mode a plain os.WriteFile gives, one file left.
+// Write is os.WriteFile to the temporary name, an fsync and os.Rename
+// (and a directory fsync): the content, the mode a plain os.WriteFile
+// gives, one file left.
 func TestWrite(t *testing.T) {
 	dir := t.TempDir()
 	for _, perm := range []os.FileMode{0o600, 0o644} {
@@ -143,7 +144,8 @@ func TestWriteFailure(t *testing.T) {
 }
 
 // renameSites are the Go files, other than tests, that call os.Rename, and
-// how often: Write, and the three writers the package comment names. A
+// how often: Write, the three writers the package comment names and the
+// one rename that replaces nothing (a corrupt state file moved aside). A
 // new temp-and-rename written out by hand fails here; it should call Write
 // (or be added with its reason).
 var renameSites = map[string]int{
@@ -151,6 +153,7 @@ var renameSites = map[string]int{
 	"internal/bcmwifi/apply.go":         1, // writeFileAtomic: os.CreateTemp, MkdirAll, Chmod on the open file
 	"internal/decosys/cron.go":          2, // the temporary file is in the state directory on purpose
 	"cmd/udeco-ap/users.go":             1, // replaceKeepMode: the target's mode goes on the temporary file first
+	"internal/device/session.go":        1, // LoadRecover moves a corrupt state file aside: not a replace
 }
 
 func TestRenameSites(t *testing.T) {

@@ -470,6 +470,28 @@ func (e *eventLog) add(msg string) {
 	}
 }
 
+// observeLoggedFile, in the run directory (RAM), is the boot id under
+// which the forced-observe event went to the event ring: a crash loop
+// restarts the agent every few seconds, and each start must not write the
+// ring on flash again (it wore the flash and pushed out the history).
+const observeLoggedFile = "observe-logged"
+
+// firstThisBoot reports whether name, in the run directory, did not hold
+// this boot's id yet, and records it there.
+func (a *agent) firstThisBoot(name string) bool {
+	id := "unknown"
+	if b, err := os.ReadFile(a.dev("/proc/sys/kernel/random/boot_id")); err == nil {
+		id = strings.TrimSpace(string(b))
+	}
+	p := a.dev(filepath.Join(a.o.runDir, name))
+	if b, err := os.ReadFile(p); err == nil && strings.TrimSpace(string(b)) == id {
+		return false
+	}
+	os.MkdirAll(filepath.Dir(p), 0o700)
+	os.WriteFile(p, []byte(id+"\n"), 0o600)
+	return true
+}
+
 // checkReboot compares the kernel's boot id with the one stored last time
 // and records a "rebooted" event when it changed, saying how the previous
 // boot ended as far as its alive record tells (R13, alive.go; the cause of

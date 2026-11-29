@@ -81,27 +81,101 @@ func NewState(informURL string) State {
 	return State{Key: inform.DefaultKeyHex, CfgVersion: "0", InformURL: informURL, Version: inform.U7PG2Version}
 }
 
+// Load reads the State at path; found is false when there is none. An
+// empty or unparseable file is not an error (LoadRecover, whose note it
+// drops).
 func Load(path string) (State, bool, error) {
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return State{}, false, nil
-	}
-	if err != nil {
-		return State{}, false, err
-	}
-	var s State
-	if err := json.Unmarshal(b, &s); err != nil {
-		return State{}, false, err
-	}
-	return s, true, nil
+	s, found, _, err := LoadRecover(path, time.Now())
+	return s, found, err
 }
 
+// StateBackupSuffix names the previous good State beside the state file
+// ("state.json.bak"): Save keeps it, LoadRecover falls back to it.
+const StateBackupSuffix = ".bak"
+
+// LoadRecover is Load for a state file a power cut may have left empty or
+// cut short (UBIFS kept a renamed file with zero bytes). Such a file is
+// moved aside to "<path>.corrupt-<unix s>" and the previous good copy
+// (StateBackupSuffix) takes its place; without a usable one there is no
+// state (found false), as on a new unit. note says what was done ("" =
+// the file was fine or absent); log it. Only a failing read is an error.
+func LoadRecover(path string, now time.Time) (s State, found bool, note string, err error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return State{}, false, "", nil
+	}
+	if err != nil {
+		return State{}, false, "", err
+	}
+	s, perr := parseState(b)
+	if perr == nil {
+		return s, true, "", nil
+	}
+	note = fmt.Sprintf("STATE FILE %s unreadable (%v, %d bytes)", path, perr, len(b))
+	aside := fmt.Sprintf("%s.corrupt-%d", path, now.Unix())
+	if err := os.Rename(path, aside); err != nil {
+		note += fmt.Sprintf("; moving it aside: %v", err)
+	} else {
+		note += "; moved to " + filepath.Base(aside)
+	}
+	bak := path + StateBackupSuffix
+	bb, berr := os.ReadFile(bak)
+	if berr == nil {
+		var bs State
+		if bs, berr = parseState(bb); berr == nil {
+			if err := atomicfile.Write(path, path+".tmp", bb, 0o600); err != nil {
+				note += fmt.Sprintf("; restoring %s: %v", filepath.Base(bak), err)
+			}
+			return bs, true, note + "; restored the previous copy " + filepath.Base(bak), nil
+		}
+	}
+	return State{}, false, note + fmt.Sprintf("; no usable %s (%v): starting with no state, as a new unit", filepath.Base(bak), berr), nil
+}
+
+// parseState decodes a state file; an empty one is an error.
+func parseState(b []byte) (State, error) {
+	var s State
+	if len(strings.TrimSpace(string(b))) == 0 {
+		return s, errors.New("empty file")
+	}
+	if err := json.Unmarshal(b, &s); err != nil {
+		return State{}, err
+	}
+	return s, nil
+}
+
+// Save writes s to path durably (atomicfile.Write). The file it replaces,
+// when it parses, becomes path+StateBackupSuffix first (a hard link: no
+// data is written), the copy LoadRecover falls back to.
 func (s State) Save(path string) error {
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
 	}
+	keepStateBackup(path)
 	return atomicfile.Write(path, path+".tmp", b, 0o600)
+}
+
+// keepStateBackup makes the current state file, when it parses, the
+// backup. Best effort: a failure leaves the older backup.
+func keepStateBackup(path string) {
+	cur, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	if _, err := parseState(cur); err != nil {
+		return
+	}
+	bak := path + StateBackupSuffix
+	if old, err := os.ReadFile(bak); err == nil && string(old) == string(cur) {
+		return
+	}
+	os.Remove(bak)
+	if os.Link(path, bak) == nil {
+		atomicfile.SyncDir(filepath.Dir(path))
+		return
+	}
+	atomicfile.Write(bak, bak+".tmp", cur, 0o600) // no hard links here: a copy
 }
 
 // The files of a session's state directory (Session.StateDir), for the
@@ -484,7 +558,7 @@ func (x *Session) setparam(r Reply, now time.Time, o *Outcome) {
 		o.Changed = true
 		o.SystemCfg = true
 		path := filepath.Join(x.StateDir, SystemCfgFile)
-		if err := os.WriteFile(path, []byte(r.SystemCfg), 0o600); err != nil {
+		if err := atomicfile.Write(path, path+".tmp", []byte(r.SystemCfg), 0o600); err != nil {
 			ev += " (saving system_cfg failed: " + err.Error() + ")"
 		}
 		// keep the last versions, to see what the controller changed; a
@@ -494,7 +568,8 @@ func (x *Session) setparam(r Reply, now time.Time, o *Outcome) {
 		} else {
 			hist := filepath.Join(x.StateDir, SystemCfgHistoryDir)
 			os.MkdirAll(hist, 0o700)
-			os.WriteFile(filepath.Join(hist, now.Format("20060102-150405")+"-"+x.WantedCfgVersion()+".txt"), []byte(r.SystemCfg), 0o600)
+			hp := filepath.Join(hist, now.Format("20060102-150405")+"-"+x.WantedCfgVersion()+".txt")
+			atomicfile.Write(hp, hp+".tmp", []byte(r.SystemCfg), 0o600)
 			pruneHistory(hist, HistoryKeep)
 		}
 		ev += fmt.Sprintf(" system_cfg %d bytes saved (not applied), sections=%v", len(r.SystemCfg), sections(r.SystemCfg))
@@ -850,6 +925,62 @@ func (x *Session) setBlocked(list []string, o *Outcome) {
 var HistoryKeep = 20
 
 // pruneHistory keeps the newest n files in dir (names sort by time).
+// RepairSystemCfg makes an empty system_cfg file in dir (a power cut while
+// it was written) what a missing one is: it puts back the newest
+// non-empty copy in SystemCfgHistoryDir saved for s's cfgversion with s's
+// SystemCfgN bytes, or else removes the empty file (the controller sends
+// system_cfg again). note says what was done ("" = nothing to do); log it.
+func RepairSystemCfg(dir string, s State) (note string) {
+	path := filepath.Join(dir, SystemCfgFile)
+	b, err := os.ReadFile(path)
+	if err != nil || len(strings.TrimSpace(string(b))) > 0 {
+		return ""
+	}
+	note = fmt.Sprintf("SYSTEM_CFG FILE %s is empty (power cut while it was written?)", path)
+	if hp := historyCopy(filepath.Join(dir, SystemCfgHistoryDir), s); hp != "" {
+		hb, err := os.ReadFile(hp)
+		if err == nil {
+			if err = atomicfile.Write(path, path+".tmp", hb, 0o600); err == nil {
+				return note + "; restored from " + SystemCfgHistoryDir + "/" + filepath.Base(hp)
+			}
+		}
+		note += fmt.Sprintf("; restoring %s: %v", filepath.Base(hp), err)
+	}
+	if err := os.Remove(path); err != nil {
+		return note + fmt.Sprintf("; removing it: %v", err)
+	}
+	return note + "; removed it: no saved system_cfg until the controller sends one"
+}
+
+// historyCopy is the newest file in hist named for s's cfgversion
+// ("<time>-<cfgversion>.txt") with s.SystemCfgN bytes, "" = none.
+func historyCopy(hist string, s State) string {
+	cv := s.PendingCfgVersion
+	if cv == "" {
+		cv = s.CfgVersion
+	}
+	if cv == "" || s.SystemCfgN <= 0 {
+		return ""
+	}
+	es, err := os.ReadDir(hist)
+	if err != nil {
+		return ""
+	}
+	var names []string
+	for _, e := range es {
+		if e.Type().IsRegular() && strings.HasSuffix(e.Name(), "-"+cv+".txt") {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	for i := len(names) - 1; i >= 0; i-- {
+		if fi, err := os.Stat(filepath.Join(hist, names[i])); err == nil && fi.Size() == int64(s.SystemCfgN) {
+			return filepath.Join(hist, names[i])
+		}
+	}
+	return ""
+}
+
 func pruneHistory(dir string, n int) {
 	es, err := os.ReadDir(dir)
 	if err != nil || len(es) <= n {
