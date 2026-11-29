@@ -90,6 +90,8 @@ func run(cfg *Config, base string) error {
 // startGuard records this start and returns why the agent must observe
 // ("" = it may take over): a crash loop (which also writes the persistent
 // marker, when takeover is configured) or the marker an earlier run left.
+// A crash loop after an inform the controller answered within
+// controllerWindow forces nothing: the start waits crashBackoff instead.
 func startGuard(cfg *Config, root, base, runDir string, now time.Time, logf func(string, ...any)) string {
 	marker := filepath.Join(root, base, observeMarker)
 	up, err := readUptime(root)
@@ -99,12 +101,20 @@ func startGuard(cfg *Config, root, base, runDir string, now time.Time, logf func
 		logf("udeco-ap: start log: %v", err)
 	} else if loop {
 		why := fmt.Sprintf("crash loop: %d starts within %s", crashStarts, crashWindow)
-		if cfg.Takeover && readMarker(marker) == "" {
-			if err := writeMarker(marker, why, now); err != nil {
-				logf("udeco-ap: writing %s: %v", marker, err)
+		// an earlier run reached the controller lately: no observe, no
+		// marker (reach.go), only slower restarts
+		if ok, ago := recentInform(root, runDir, up); ok {
+			logf("udeco-ap: %s, but the controller answered an inform %.0f s ago (within %s): no forced observe; starting after %s",
+				why, ago, controllerWindow, crashBackoff)
+			crashSleep(crashBackoff)
+		} else {
+			if cfg.Takeover && readMarker(marker) == "" {
+				if err := writeMarker(marker, why, now); err != nil {
+					logf("udeco-ap: writing %s: %v", marker, err)
+				}
 			}
+			return why
 		}
-		return why
 	}
 	if m := readMarker(marker); m != "" {
 		return "marker " + filepath.Join(base, observeMarker) + ": " + m

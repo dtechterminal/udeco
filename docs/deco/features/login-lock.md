@@ -109,7 +109,8 @@ login ports from every source except the loopback:
   still running (`lockStop`). Released before the wait because a job
   that hangs would otherwise keep the lock with nothing left to fail it
   open: the process is alive, so no launcher steps in.
-- **The hand-back to TP-Link** (`dropToObserve`) removes it before
+- **The hand-back to TP-Link** (`dropToObserve`, only after no inform
+  was answered for 600 s: cmd/udeco-ap reach.go) removes it before
   `Restore`. Both `decosys.Restore` and `jiosys.Restore` remove it too.
 - **The first look** after the start removes any leftover, in case the
   launcher could not.

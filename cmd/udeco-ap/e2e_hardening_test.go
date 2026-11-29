@@ -250,20 +250,26 @@ func TestE2ECfgversionHeldOnFailedApply(t *testing.T) {
 	if !strings.Contains(logs, "cfgversion 00000000000000c1 not acknowledged") || liveRe.MatchString(logs) {
 		t.Errorf("the failed system_cfg was acknowledged or logged as live:\n%s", logs)
 	}
-	// a failed first apply hands Wi-Fi back to TP-Link and observes until
-	// the persistent marker is removed
-	if e.a.takeover.Load() {
-		t.Error("still in takeover after the failed apply")
+	// a failed first apply while the controller answers keeps the
+	// takeover: no drop to observe, no marker (reach.go)
+	if !e.a.takeover.Load() {
+		t.Error("dropped to observe after a failed apply while the controller answers")
 	}
-	if _, err := os.Stat(e.unit.path("/tp_data/udeco/" + observeMarker)); err != nil {
-		t.Error("no forced-observe marker after the hand-back")
+	if _, err := os.Stat(e.unit.path("/tp_data/udeco/" + observeMarker)); !os.IsNotExist(err) {
+		t.Errorf("forced-observe marker after a failed apply while the controller answers: %v", err)
 	}
 }
 
 // The forced-observe marker is persistent: a crash loop writes it on
-// /tp_data, the agent then observes although the config says takeover, and
-// after a reboot (ramfs start log gone) it still observes.
+// /tp_data, and after a reboot (ramfs start log gone) it still forces
+// observe at the start. It holds the agent only until the controller
+// answers: the first answered inform moves it aside and the agent exits,
+// never having taken over; the start after that, a crash loop by count,
+// takes over (the controller answered: no marker, only a backoff).
 func TestE2EForceObserveMarker(t *testing.T) {
+	var slept []time.Duration
+	crashSleep = func(d time.Duration) { slept = append(slept, d) }
+	t.Cleanup(func() { crashSleep = time.Sleep })
 	cfg, _ := u6proSystemCfg(t)
 	var why string
 	loop := func(c *Config, o *options) {
@@ -279,43 +285,51 @@ func TestE2EForceObserveMarker(t *testing.T) {
 	if b, err := os.ReadFile(marker); err != nil || !strings.Contains(string(b), "crash loop") {
 		t.Fatalf("marker: %q %v", b, err)
 	}
-	e.adopt()
-	e.stop()
-	e2Observes := func(e *e2e) {
-		t.Helper()
-		if e.a.takeover.Load() || len(e.sysOpts) != 0 || e.wifi != nil {
-			t.Error("took over with the marker in place")
-		}
-		if m := e.unit.mutating(); len(m) > 0 {
-			t.Errorf("forced observe issued mutating commands: %q", m)
-		}
-		if !strings.Contains(e.logs.all(), observeMarker) {
-			t.Error("the log does not say why the agent observes")
-		}
-	}
-	e2Observes(e)
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatal("the marker did not survive the run")
-	}
-
-	// a reboot: ramfs (/tmp) is gone, /tp_data stays
+	// a reboot (a run directory with no start log): the marker still forces observe
 	root := e.unit.root
-	if err := os.RemoveAll(filepath.Join(root, "tmp/udeco")); err != nil {
-		t.Fatal(err)
-	}
-	why2 := startGuard(e.cfg, root, "/tp_data/udeco", "/tmp/udeco", time.Now(), e.logs.logf)
-	if why2 == "" || !strings.Contains(why2, "crash loop") {
+	if why2 := startGuard(e.cfg, root, "/tp_data/udeco", "/tmp/udeco-rebooted", time.Now(), e.logs.logf); !strings.Contains(why2, "crash loop") {
 		t.Fatalf("after the reboot: %q", why2)
 	}
-	e2 := newE2E(t, cfg, true, func(c *Config, o *options) {
-		os.MkdirAll(filepath.Join(o.root, "tp_data/udeco"), 0o700)
-		b, _ := os.ReadFile(marker)
-		os.WriteFile(filepath.Join(o.root, "tp_data/udeco", observeMarker), b, 0o600)
-		o.forceObserve = startGuard(c, o.root, o.base, o.runDir, time.Now(), o.logf)
-	})
-	e2.adopt()
-	e2.stop()
-	e2Observes(e2)
+
+	e.start()
+	select {
+	case err := <-e.done:
+		if err != nil {
+			t.Fatalf("run: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the observing agent did not exit once the controller answered")
+	}
+	e.cancel()
+	e.cancel = nil
+	if e.a.takeover.Load() || len(e.sysOpts) != 0 || e.wifi != nil {
+		t.Error("took over with the marker in place")
+	}
+	if m := e.unit.mutating(); len(m) > 0 {
+		t.Errorf("forced observe issued mutating commands: %q", m)
+	}
+	if !strings.Contains(e.logs.all(), observeMarker) {
+		t.Error("the log does not say why the agent observes")
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("the marker is still in place after the controller answered: %v", err)
+	}
+	cleared, _ := filepath.Glob(marker + ".cleared-*")
+	if len(cleared) != 1 {
+		t.Errorf("marker moved aside as %v", cleared)
+	}
+	if ev, _ := os.ReadFile(e.unit.path("/tp_data/udeco/" + eventsFile)); !strings.Contains(string(ev), "the controller answers") {
+		t.Errorf("no event of the release:\n%s", ev)
+	}
+
+	// the next start: still a crash loop by count, but the controller
+	// answered: no observe, no marker, a backoff instead
+	if why3 := startGuard(e.cfg, root, "/tp_data/udeco", "/tmp/udeco", time.Now(), e.logs.logf); why3 != "" {
+		t.Errorf("forced observe after the controller answered: %q", why3)
+	}
+	if readMarker(marker) != "" || len(slept) != 1 || slept[0] != crashBackoff {
+		t.Errorf("marker %q, backoff %v", readMarker(marker), slept)
+	}
 }
 
 // R12: once adopted, the SSH adopt listener refuses the factory login, so

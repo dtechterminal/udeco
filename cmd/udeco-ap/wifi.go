@@ -501,7 +501,16 @@ func (a *agent) wifiFailed(ctx context.Context, op string, err error) {
 	// bcmwifi.ErrDesiredFailed never gets here: provision handles it
 	// before (nothing changed, so it is no hand-back).
 	if errors.Is(err, bcmwifi.ErrNoBaseline) || !a.wifiOwned() {
-		a.dropToObserve(ctx, fmt.Sprintf("%s: %v", op, err))
+		// never while the controller answers (reach.go): no last-good
+		// came up, so the radios run the vendor's Wi-Fi for now, but the
+		// agent keeps the takeover and applies the next provision (the
+		// failed system_cfg is not acknowledged: the controller sends it
+		// again)
+		if a.controllerAnswered() {
+			a.event(fmt.Sprintf("wifi: %s failed (%v) and no last-good came up: the controller answers, so the agent keeps the takeover (no hand-back, no observe mode) and applies the next provision", op, err))
+			return
+		}
+		a.dropToObserve(ctx, fmt.Sprintf("%s: %v (no inform answered for %s)", op, err, a.reachWindow()))
 		return
 	}
 	a.logf("wifi: %s failed and Wi-Fi was rolled back to last-good (the agent still owns it): %v", op, err)

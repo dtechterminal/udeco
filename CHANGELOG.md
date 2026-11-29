@@ -39,8 +39,29 @@ A power cut can no longer stop the Garage agent for good.
   no last-good. The forced-observe event reaches the event log once a boot
   (every start still logs it).
 
-**Built:** tested in code (zero-length files, the crash-loop event); not
-yet seen through a power cut on the unit.
+The agents no longer give a unit back while they can reach the controller
+(both platforms).
+
+- **Before:** an apply or health-check failure that no last-good could fix
+  handed the unit back to TP-Link or Jio and wrote `force-observe`, and a
+  crash loop wrote it too. The marker kept the agent in observe mode until
+  someone removed it by hand, even with the controller answering.
+- **Now:** while an inform was answered in the last 600 s (this run or an
+  earlier one of the boot: `/tmp/udeco/inform-ok`), an apply or rollback
+  failure keeps the takeover. Wi-Fi is rolled back to last-good. If no
+  last-good comes up, the radios run the vendor's Wi-Fi until the next
+  provision, and the failed system_cfg stays unacknowledged, so the
+  controller provisions again. A crash loop after such an inform writes no
+  marker, and each start waits 60 s instead. The Garage's gateway guard
+  writes no marker either (`INFORM_WINDOW`). A marker only holds the agent
+  in observe mode until the controller answers. The first answered inform
+  moves it aside (`force-observe.cleared-<time>`), logs an event, and ends
+  the agent, which then starts again in takeover mode. Handing back still
+  happens when the controller has been silent for the whole 600 s.
+
+**Built:** tested in code (zero-length files, the crash-loop event, the
+reach rules with a fake controller and the guard script); not yet seen
+through a power cut or a failed apply on a unit.
 
 ## v0.3.7 (2026-11-26)
 

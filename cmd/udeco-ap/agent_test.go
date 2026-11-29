@@ -757,28 +757,27 @@ func TestApplyWaitsForEnforce(t *testing.T) {
 	}
 }
 
-// An Apply error that left Wi-Fi with TP-Link restores TP-Link's services
-// and drops to observe mode until the persistent marker is removed.
-func TestApplyHandBackDropsToObserve(t *testing.T) {
+// An Apply error that left Wi-Fi with TP-Link (no last-good came up) while
+// the controller answers keeps the takeover: no Restore, no observe mode,
+// no marker; the event says so and the system_cfg stays unacknowledged.
+func TestApplyHandBackKeepsTakeoverWhileControllerAnswers(t *testing.T) {
 	h := newHarness(t, func(c *Config, o *options) { c.Takeover, c.Apply = true, true })
 	h.wifi.applyErr = errors.New("bcmwifi: apply: verify: wl12 bss is \"down\" (rolled back)")
 	h.wifi.handBack = true
 	h.ctl.queue(adoptReply, provisionReply(testCfg), `{"_type":"cmd","cmd":"set-locate"}`, `{"_type":"noop"}`)
 	h.start()
-	eventually(t, "restore", func() bool { return h.rec.index("restore") >= 0 })
-	eventually(t, "observe", func() bool { return !h.a.takeover.Load() })
+	eventually(t, "apply", func() bool { return h.rec.index("apply") >= 0 })
 	eventually(t, "replies consumed", func() bool { return h.ctl.pending() == 0 })
+	eventually(t, "the kept takeover logged", func() bool { return strings.Contains(h.logs.all(), "keeps the takeover") })
 	h.stop()
-	calls := h.rec.list()
-	if h.rec.index("restore") < h.rec.index("apply") || h.rec.index("led:"+bcmwifi.LEDLocate) >= 0 {
-		t.Errorf("calls %v", calls)
+	if h.rec.index("restore") >= 0 || !h.a.takeover.Load() {
+		t.Errorf("handed back while the controller answers: takeover %v calls %v", h.a.takeover.Load(), h.rec.list())
 	}
-	b, err := os.ReadFile(filepath.Join(h.root, "tp_data/udeco", observeMarker))
-	if err != nil || !strings.Contains(string(b), "apply") {
-		t.Errorf("observe marker: %q %v", b, err)
+	if _, err := os.Stat(filepath.Join(h.root, "tp_data/udeco", observeMarker)); !os.IsNotExist(err) {
+		t.Errorf("observe marker written while the controller answers: %v", err)
 	}
-	if !strings.Contains(h.logs.all(), "dropping to OBSERVE mode") {
-		t.Error("no loud log")
+	if strings.Contains(h.logs.all(), "dropping to OBSERVE mode") {
+		t.Error("dropped to observe")
 	}
 }
 
@@ -811,8 +810,45 @@ func TestApplyErrorStillOwned(t *testing.T) {
 }
 
 // Two failed health checks roll back; a Rollback with no TP-Link baseline
-// restores TP-Link's services and drops to observe mode.
+// while no inform has been answered for controllerWindow restores
+// TP-Link's services and drops to observe mode (the hand-back is left for
+// a controller that is gone).
 func TestRollbackNoBaseline(t *testing.T) {
+	h := newHarness(t, func(c *Config, o *options) {
+		c.Takeover, c.Apply = true, true
+		o.t.enforceEvery = 10 * time.Millisecond
+	})
+	h.ctl.queue(adoptReply, provisionReply(testCfg))
+	h.start()
+	eventually(t, "apply", func() bool { return h.rec.index("apply") >= 0 })
+	// the controller goes silent for longer than the window
+	h.ctl.srv.Close()
+	up := 5000
+	eventually(t, "the controller silent for the window", func() bool {
+		// an inform answered just before the close may still be handled
+		up += int(controllerWindow.Seconds()) + 1
+		openGate(t, h.root, fmt.Sprintf("%d.00 9000.00", up))
+		return !h.a.controllerAnswered()
+	})
+	h.wifi.mu.Lock()
+	h.wifi.verify = &bcmwifi.VerifyError{Problems: []string{"hostapd for wl1 not running"}}
+	h.wifi.rollback = bcmwifi.ErrNoBaseline
+	h.wifi.mu.Unlock()
+	eventually(t, "restore", func() bool { return h.rec.index("restore") >= 0 })
+	h.stop()
+	calls := h.rec.list()
+	rb := h.rec.index("rollback")
+	if rb < 0 || calls[rb+1] != "invalidate" || h.rec.index("restore") < rb || h.a.takeover.Load() {
+		t.Errorf("calls %v takeover %v", calls, h.a.takeover.Load())
+	}
+	if readMarker(filepath.Join(h.root, "tp_data/udeco", observeMarker)) == "" {
+		t.Error("no observe marker after the hand-back")
+	}
+}
+
+// The same rollback failure while the controller answers keeps the
+// takeover (no Restore, no marker).
+func TestRollbackNoBaselineControllerAnswers(t *testing.T) {
 	h := newHarness(t, func(c *Config, o *options) {
 		c.Takeover, c.Apply = true, true
 		o.t.enforceEvery = 10 * time.Millisecond
@@ -824,12 +860,14 @@ func TestRollbackNoBaseline(t *testing.T) {
 	h.wifi.verify = &bcmwifi.VerifyError{Problems: []string{"hostapd for wl1 not running"}}
 	h.wifi.rollback = bcmwifi.ErrNoBaseline
 	h.wifi.mu.Unlock()
-	eventually(t, "restore", func() bool { return h.rec.index("restore") >= 0 })
+	eventually(t, "rollback", func() bool { return h.rec.index("rollback") >= 0 })
+	eventually(t, "the kept takeover logged", func() bool { return strings.Contains(h.logs.all(), "keeps the takeover") })
 	h.stop()
-	calls := h.rec.list()
-	rb := h.rec.index("rollback")
-	if rb < 0 || calls[rb+1] != "invalidate" || h.rec.index("restore") < rb || h.a.takeover.Load() {
-		t.Errorf("calls %v takeover %v", calls, h.a.takeover.Load())
+	if h.rec.index("restore") >= 0 || !h.a.takeover.Load() {
+		t.Errorf("takeover %v calls %v", h.a.takeover.Load(), h.rec.list())
+	}
+	if _, err := os.Stat(filepath.Join(h.root, "tp_data/udeco", observeMarker)); !os.IsNotExist(err) {
+		t.Errorf("observe marker: %v", err)
 	}
 }
 

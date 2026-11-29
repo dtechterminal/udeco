@@ -58,7 +58,7 @@ func unitPaths(t *testing.T) map[string]bool {
 	add(unit.RAMDir, namesUnder(js, "$RAM")...)
 	add(unit.RAMDir, namesUnder(ss, "$R")...)
 	// the agent's run directory (ramfs)
-	add(unit.RunDir, lockName, pidName, startsFile, counterFile, loopFile)
+	add(unit.RunDir, lockName, pidName, startsFile, counterFile, loopFile, informOKFile, observeLoggedFile)
 	known[bcmwifi.ConfPath(unit.RunDir, "wlN")] = true
 	known[bcmwifi.DenyPath(unit.RunDir, "wl14")] = true
 	return known
