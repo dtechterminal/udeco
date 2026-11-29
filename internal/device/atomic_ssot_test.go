@@ -32,8 +32,9 @@ func dirNames(t *testing.T, dir string) []string {
 }
 
 // State.Save replaces state.json through "state.json.tmp" (the name it has
-// always used; atomicfile.Write now), mode 0600, and leaves one file. With
-// the temporary name unusable the save fails and the state stays.
+// always used; atomicfile.Write now), mode 0600, and leaves it and the
+// copy it replaced (state.json.bak). With the temporary name unusable the
+// save fails and the state stays.
 func TestStateSaveThroughTmp(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "state.json")
@@ -52,7 +53,8 @@ func TestStateSaveThroughTmp(t *testing.T) {
 	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o600 {
 		t.Errorf("mode %v", fi.Mode().Perm())
 	}
-	if names := dirNames(t, dir); len(names) != 1 {
+	// state.json and the copy it replaced (Save keeps the previous one)
+	if names := dirNames(t, dir); len(names) != 2 || names[0] != "state.json" || names[1] != "state.json"+StateBackupSuffix {
 		t.Errorf("files left: %v", names)
 	}
 	takeName(t, p+".tmp")

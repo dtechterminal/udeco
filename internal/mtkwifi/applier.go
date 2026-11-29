@@ -1046,7 +1046,12 @@ func (a *Applier) loadLastGoodDesired() (bcmwifi.Desired, bool) {
 	if a.o.StateDir == "" {
 		return d, false
 	}
-	j, err := os.ReadFile(a.dev(filepath.Join(a.o.StateDir, lastGoodDesired)))
+	p := a.dev(filepath.Join(a.o.StateDir, lastGoodDesired))
+	j, err := os.ReadFile(p)
+	if err == nil && len(bytes.TrimSpace(j)) == 0 {
+		a.o.Logf("mtkwifi: %s is empty (power cut while it was written?): treated as absent", p)
+		return d, false
+	}
 	if err != nil || json.Unmarshal(j, &d) != nil {
 		return d, false
 	}
@@ -1057,12 +1062,22 @@ func (a *Applier) loadLastGood() (map[string]RadioPlan, error) {
 	if a.o.StateDir == "" {
 		return nil, os.ErrNotExist
 	}
-	j, err := os.ReadFile(a.dev(filepath.Join(a.o.StateDir, lastGoodFile)))
+	p := a.dev(filepath.Join(a.o.StateDir, lastGoodFile))
+	j, err := os.ReadFile(p)
 	if err != nil {
 		return nil, err
 	}
+	// a power cut while it was written can leave it empty: no last-good
+	if len(bytes.TrimSpace(j)) == 0 {
+		a.o.Logf("mtkwifi: %s is empty (power cut while it was written?): treated as absent", p)
+		return nil, os.ErrNotExist
+	}
 	var ps map[string]RadioPlan
-	return ps, json.Unmarshal(j, &ps)
+	if err := json.Unmarshal(j, &ps); err != nil {
+		a.o.Logf("mtkwifi: %s: %v: treated as absent", p, err)
+		return nil, err
+	}
+	return ps, nil
 }
 
 // ------------------------------------------------------------ the tick

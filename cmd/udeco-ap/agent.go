@@ -482,8 +482,15 @@ func (a *agent) run(parent context.Context) error {
 	go func() { defer close(aliveDone); a.aliveLoop(ctx) }()
 	defer func() { cancel(nil); <-aliveDone; a.markAlive("stopped", false, "") }()
 	if a.o.forceObserve != "" && a.cfg.Takeover {
-		a.event(fmt.Sprintf("OBSERVE MODE FORCED (%s): takeover is configured but nothing on the unit changes until %s is removed",
-			a.o.forceObserve, filepath.Join(a.o.base, observeMarker)))
+		msg := fmt.Sprintf("OBSERVE MODE FORCED (%s): takeover is configured but nothing on the unit changes until %s is removed",
+			a.o.forceObserve, filepath.Join(a.o.base, observeMarker))
+		// a crash loop restarts the agent every few seconds: the event
+		// ring on flash gets it once a boot, the log at every start
+		if a.firstThisBoot(observeLoggedFile) {
+			a.event(msg)
+		} else {
+			a.logf("%s (in the event log already this boot)", msg)
+		}
 	}
 	if a.takeover.Load() {
 		a.phase1(ctx)
@@ -640,9 +647,18 @@ func (a *agent) setup(ctx context.Context, s *apstate.Snapshot) error {
 		a.followRestarts()
 		a.watchChanges() // routine ticks' changes in the alive record (alive.go)
 	}
-	st, found, err := device.Load(a.statePath)
+	// an empty or cut-short state file (a power cut while it was written)
+	// is recovered or set aside, never fatal: an exit here is a crash loop
+	// that informs nothing
+	st, found, note, err := device.LoadRecover(a.statePath, time.Now())
 	if err != nil {
 		return fmt.Errorf("state %s: %w", a.statePath, err)
+	}
+	if note != "" {
+		a.event(note)
+	}
+	if note := device.RepairSystemCfg(a.sessDir, st); note != "" {
+		a.event(note)
 	}
 	stChanged := a.checkAdoptedModel(&st) // the model UniFi holds (adoptmodel.go)
 	portVLAN := a.portsSetup()            // LAN ports (jio-mtk as UHDIW: ports.go)

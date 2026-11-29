@@ -13,6 +13,35 @@ How sure each feature is:
 - **Partial:** works, with a named gap.
 - **Not possible:** this hardware or its software can't do it.
 
+## Unreleased
+
+A power cut can no longer stop the Garage agent for good.
+
+- **Cause:** the state files were replaced through a temporary file and a
+  rename, with no fsync. On the Garage's UBIFS (`/flash2`) a power cut a
+  few minutes after a save brought back every file written then with zero
+  bytes: `state.json`, `system_cfg.txt`, its history copies and
+  `last-good*.json`. The agent then exited at every start
+  (`state ...: unexpected end of JSON input`), the crash-loop guard forced
+  observe mode, which loads the same file and exited too, so the unit never
+  informed. Every start also appended `OBSERVE MODE FORCED` to the event
+  log on flash, every 10 s.
+- **Fix:** every state file written through `atomicfile` (and the two
+  writers with their own rename) is fsynced before the rename and its
+  directory after it; `system_cfg.txt` and its history are written that way
+  too (they were rewritten in place). `state.json` keeps the copy it
+  replaced as `state.json.bak` (a hard link). An empty or unreadable
+  `state.json` is logged as an event, moved aside to
+  `state.json.corrupt-<time>` and replaced by the backup, or, with no
+  usable backup, the agent starts as a new unit instead of exiting. An
+  empty `system_cfg.txt` comes back from its history copy of the same
+  cfgversion and size, or is removed; an empty `last-good*.json` counts as
+  no last-good. The forced-observe event reaches the event log once a boot
+  (every start still logs it).
+
+**Built:** tested in code (zero-length files, the crash-loop event); not
+yet seen through a power cut on the unit.
+
 ## v0.3.7 (2026-11-26)
 
 Locking a client to an access point no longer restarts Wi-Fi on the

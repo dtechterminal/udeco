@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/dtechterminal/udeco/internal/atomicfile"
 )
 
 // Apply runs p and verifies the result within Options.VerifyTimeout. If a
@@ -431,9 +433,9 @@ func (a *Applier) waitHostapd(ctx context.Context, s Step) error {
 	}
 }
 
-// writeFileAtomic writes data to full via a temp file and rename. It is
-// not atomicfile.Write: the temporary name is random, the directory is
-// made and the mode is set on the open file.
+// writeFileAtomic writes data to full via a temp file and rename (both
+// synced, see atomicfile). It is not atomicfile.Write: the temporary name
+// is random, the directory is made and the mode is set on the open file.
 func writeFileAtomic(full string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(full)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -456,7 +458,16 @@ func writeFileAtomic(full string, data []byte, mode os.FileMode) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, full)
+	// fsynced before the rename and the directory after it, as
+	// atomicfile.Write does (a power cut must not leave an empty file)
+	if err := atomicfile.SyncFile(tmp); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, full); err != nil {
+		return err
+	}
+	atomicfile.SyncDir(dir)
+	return nil
 }
 
 // VerifyError lists what Verify found wrong.
@@ -631,11 +642,20 @@ func (a *Applier) loadLastGood() (*Desired, error) {
 	if err != nil {
 		return nil, err
 	}
+	// a power cut while it was written can leave a file empty: no last-good
+	if len(bytes.TrimSpace(pb)) == 0 {
+		a.o.Logf("bcmwifi: %s is empty (power cut while it was written?): no last-good", pubPath)
+		return nil, nil
+	}
 	var d Desired
 	if err := json.Unmarshal(pb, &d); err != nil {
 		return nil, fmt.Errorf("%s: %w", pubPath, err)
 	}
 	if sb, err := a.readFile(secPath); err == nil {
+		if len(bytes.TrimSpace(sb)) == 0 {
+			a.o.Logf("bcmwifi: %s is empty (power cut while it was written?): no last-good", secPath)
+			return nil, nil
+		}
 		var sec secretSet
 		if err := json.Unmarshal(sb, &sec); err != nil {
 			return nil, fmt.Errorf("%s: %w", secPath, err)

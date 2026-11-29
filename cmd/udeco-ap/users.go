@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dtechterminal/udeco/internal/atomicfile"
 	"github.com/dtechterminal/udeco/internal/translate"
 )
 
@@ -162,5 +163,15 @@ func replaceKeepMode(path string, b []byte) error {
 		os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, path)
+	// synced before the rename and the directory after it, as
+	// atomicfile.Write does
+	if err := atomicfile.SyncFile(tmp); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	atomicfile.SyncDir(filepath.Dir(path))
+	return nil
 }
