@@ -13,7 +13,7 @@ How sure each feature is:
 - **Partial:** works, with a named gap.
 - **Not possible:** this hardware or its software can't do it.
 
-## Unreleased
+## v0.3.8 (2026-11-29)
 
 A power cut can no longer stop the Garage agent for good.
 
