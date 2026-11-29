@@ -25,7 +25,7 @@ import (
 // breaks the LAN or the agent's persistence, as opposed to a service that
 // was simply stopped again.
 var loudKinds = map[string]bool{
-	decosys.KindAddr: true, decosys.KindDHCPD: true, decosys.KindButton: true,
+	decosys.KindAddr: true, decosys.KindDHCPD: true, decosys.KindButton: true, decosys.KindPHY: true,
 	decosys.WatchSmartIP: true, decosys.WatchProcess: true, decosys.WatchHook: true,
 	decosys.WatchCrond: true, decosys.WatchWorkMode: true, decosys.WatchUnitIP: true,
 }

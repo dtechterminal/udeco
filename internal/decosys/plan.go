@@ -108,7 +108,17 @@ func (m *Manager) plan(ctx context.Context) (plan, error) {
 	if b := m.buttonStep(); b != nil {
 		p.steps = append(p.steps, *b)
 	}
-	p.findings = append(p.findings, m.watch(ctx, procs)...)
+	w := m.watch(ctx, procs)
+	p.findings = append(p.findings, w...)
+	// smartipd's PHY power-down (phy.go), from the new log lines and the
+	// processes
+	var lines []string
+	for _, f := range w {
+		if f.Kind == WatchSmartIP {
+			lines = append(lines, f.Detail)
+		}
+	}
+	p.steps = append(p.steps, m.phySteps(ctx, procs, p.guard, lines)...)
 	return p, errors.Join(errs...)
 }
 

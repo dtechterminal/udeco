@@ -21,7 +21,9 @@
 // it needs the 24 h renew test on .205 (audit Q6). Until then its harmful
 // outcomes are watched instead: the 192.168.0.1 alias is deleted, a udhcpd
 // on br-lan is killed, and smartipd's disconnect/clear-ip/phy-power/restart
-// log lines and 'wifi disconn*' or 'ethctl phy-power' children are reported.
+// log lines and 'wifi disconn*' or 'ethctl phy-power' children are reported;
+// an Ethernet PHY it powered down that stays down is powered up again
+// (phy.go).
 //
 // Safety rules (services.md §4 and its verifier notes) are encoded in what the
 // package can do at all: it never stops a KEEP service (procd, ubusd, netifd,
@@ -92,6 +94,11 @@ type Options struct {
 	// per line. Restore puts each back into LANDev and removes the record.
 	// Empty: Restore leaves the bridge ports alone.
 	LoopGuardFile string
+	// PHYSettle and PHYRetry time the undo of smartipd's PHY power-down
+	// (phy.go): how long a powered-down port must stay without carrier
+	// after the last ethctl phy-power, and the shortest time between two
+	// power-ups of one port. 0: DefaultPHYSettle, DefaultPHYRetry.
+	PHYSettle, PHYRetry time.Duration
 	// DryRun makes Enforce, Egress and Restore report what they would do
 	// without changing anything. Read-only commands (ubus call service list,
 	// iptables -S/-C) still run so the plan is accurate.
@@ -111,10 +118,11 @@ const (
 	KindDHCPD   = "dhcpd"   // kill a DHCP server serving br-lan (R8)
 	KindQdisc   = "qdisc"   // save and delete TP-Link's QoS root qdisc on br-lan (R24)
 	KindButton  = "button"  // install the reset-button wrapper (R11)
+	KindPHY     = "phy"     // power up an Ethernet PHY smartipd powered down (B6, phy.go)
 )
 
 // softKinds are the watch steps whose failure does not fail Enforce.
-var softKinds = map[string]bool{KindAddr: true, KindDHCPD: true, KindQdisc: true, KindButton: true}
+var softKinds = map[string]bool{KindAddr: true, KindDHCPD: true, KindQdisc: true, KindButton: true, KindPHY: true}
 
 // Step is one action Enforce takes (or, with DryRun, would take).
 type Step struct {
@@ -218,6 +226,9 @@ type Manager struct {
 	// imsnoop PID seen.
 	workMode   *string
 	imsnoopPID int
+	// phy holds, per Ethernet port, the undo of smartipd's PHY power-down
+	// (phy.go)
+	phy map[string]phyPort
 	// installed holds, per "<bin> <chain>", the rules this Manager last
 	// installed, so a later repair with the same rules counts as a
 	// re-insert (a changed configuration does not).
@@ -251,7 +262,7 @@ func New(o Options) *Manager {
 		o.SSHDPort = DefaultSSHDPort
 	}
 	return &Manager{o: o, now: time.Now, counts: map[string]int{}, conds: map[string]string{},
-		logSeen: map[string]bool{}, installed: map[string]string{}, noted: map[string]bool{}}
+		logSeen: map[string]bool{}, installed: map[string]string{}, noted: map[string]bool{}, phy: map[string]phyPort{}}
 }
 
 // Counts returns how often each kind of foreign state was found since the
@@ -285,8 +296,8 @@ func (m *Manager) Plan(ctx context.Context) ([]Step, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// The watches keep edge state; a plan must not consume it.
-	conds, seen, wm, ims := maps.Clone(m.conds), maps.Clone(m.logSeen), m.workMode, m.imsnoopPID
-	defer func() { m.conds, m.logSeen, m.workMode, m.imsnoopPID = conds, seen, wm, ims }()
+	conds, seen, wm, ims, phy := maps.Clone(m.conds), maps.Clone(m.logSeen), m.workMode, m.imsnoopPID, maps.Clone(m.phy)
+	defer func() { m.conds, m.logSeen, m.workMode, m.imsnoopPID, m.phy = conds, seen, wm, ims, phy }()
 	p, err := m.plan(ctx)
 	return p.steps, err
 }
@@ -342,8 +353,8 @@ func (m *Manager) Enforce(ctx context.Context) (Report, error) {
 		rep.Steps = append(rep.Steps, s)
 		// Before the takeover these steps are the takeover itself. After
 		// it, each one is TP-Link state that came back. Address, DHCP
-		// server and button steps are foreign whenever they appear.
-		if m.tookOver || s.Kind == KindAddr || s.Kind == KindDHCPD || s.Err != nil && softKinds[s.Kind] {
+		// server and PHY steps are foreign whenever they appear.
+		if m.tookOver || s.Kind == KindAddr || s.Kind == KindDHCPD || s.Kind == KindPHY || s.Err != nil && softKinds[s.Kind] {
 			m.found(&rep, Finding{Kind: s.Kind, Detail: s.Target + ": " + s.Reason, Fixed: s.Err == nil})
 		}
 	}
