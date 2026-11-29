@@ -822,14 +822,19 @@ func TestRollbackNoBaseline(t *testing.T) {
 	h.start()
 	eventually(t, "apply", func() bool { return h.rec.index("apply") >= 0 })
 	// the controller goes silent for longer than the window
+	posts := strings.Count(h.logs.all(), "POST: ")
 	h.ctl.srv.Close()
-	up := 5000
-	eventually(t, "the controller silent for the window", func() bool {
-		// an inform answered just before the close may still be handled
-		up += int(controllerWindow.Seconds()) + 1
-		openGate(t, h.root, fmt.Sprintf("%d.00 9000.00", up))
-		return !h.a.controllerAnswered()
+	// the loop is sequential: once an inform after the close has failed,
+	// the reply answered before it (the provision still being handled
+	// when apply was seen) has been recorded by informAnswered, so the
+	// uptime moved past the window below stays past it
+	eventually(t, "an inform failed after the close", func() bool {
+		return strings.Count(h.logs.all(), "POST: ") > posts
 	})
+	openGate(t, h.root, fmt.Sprintf("%d.00 9000.00", 5000+2*int(controllerWindow.Seconds())))
+	if h.a.controllerAnswered() {
+		t.Fatal("the controller still counts as answering after a silent window")
+	}
 	h.wifi.mu.Lock()
 	h.wifi.verify = &bcmwifi.VerifyError{Problems: []string{"hostapd for wl1 not running"}}
 	h.wifi.rollback = bcmwifi.ErrNoBaseline
