@@ -126,7 +126,7 @@ while it has any limit, and back on when none are left. Details are in
 | Channel utilisation, CPU, memory, uptime, load | Verified | |
 | Wi-Fi Experience (AP and client) | Verified | |
 | Wired uplink and uplink traffic | Verified | With a UniFi gateway, the controller credits the AP with its clients' traffic. |
-| SSIDs down on uplink loss | Built | No carrier on the uplink port for 5 s takes every SSID down (no radio restart); 10 s of carrier brings them back. Never during an apply. `"uplink_ssid_down": false` turns it off; `"uplink_gateway_down": true` also counts a gateway unanswered for 60 s. The LED blinks red meanwhile (TP-Link's "ap-lost"), dark if the LED is off. [uplink-loss](docs/deco/features/uplink-loss.md) |
+| SSIDs down on uplink loss | Built | No carrier on the uplink port for 5 s takes every SSID down (no radio restart); 10 s of carrier brings them back. Never during an apply. `"uplink_ssid_down": false` turns it off; `"uplink_gateway_down": true` also counts a gateway unanswered for 60 s. The LED blinks red meanwhile (TP-Link's "ap-lost"), dark if the LED is off. With no uplink port known yet (no link since the agent started), no carrier on any Ethernet port counts as the lost uplink. [uplink-loss](docs/deco/features/uplink-loss.md) |
 | Wireless mesh uplink | Not planned | TP-Link's mesh is switched off at takeover; every unit is wired. |
 
 ## Hardware
@@ -160,6 +160,19 @@ while it has any limit, and back on when none are left. Details are in
   agent keeps the takeover and applies the next provision. Only a controller
   silent for 10 min makes it hand the unit back and drop to observe mode,
   and the controller's next answer ends that observe mode again.
+- **Controller loss (Deco).** With no inform answered for 10 min the LED
+  turns steady red (TP-Link's "offline"; the uplink-loss blink, LED off and
+  locate win over it), and green again at the next answer. With none for
+  `controller_loss_s` (900 s by default, never under 10 min) the agent
+  hands the unit back to TP-Link (its Wi-Fi, services and recovery, the
+  fences down) and observes until the controller answers again, then takes
+  over again, after a reboot too. Never while the controller answers.
+  `"controller_loss": false` keeps the takeover.
+- **Ethernet PHYs (Deco).** TP-Link's smartipd, which stays as the unit's
+  DHCP client, powers an Ethernet port off when its DHCP check fails (a
+  gateway outage). Once no `ethctl` runs, a port it powered down that still
+  has no link 30 s later and that `ethctl` reports powered down is powered
+  up again, at most once per port every 5 min.
 - **Reboot cause.** `/tp_data/udeco/alive` records whether the last boot ended
   with a clean stop, so an unexplained reboot shows up in `events.log`.
 - **Persistence.** The agent and its config live on flash in `/tp_data/udeco`.
@@ -205,7 +218,9 @@ You need root SSH on each unit; how to get it is out of scope here.
    `false` keeps them up), `login_lock` (with takeover and apply: root
    logins closed while UniFi's Device SSH is off and the controller
    answers; `login_lock_failopen_s`, 600, opens them after that much
-   silence), `sta_snoop` (connection-timing events),
+   silence), `controller_loss` (with takeover, Deco: the hand-back after
+   `controller_loss_s`, 900 s by default, of controller silence),
+   `sta_snoop` (connection-timing events),
    `assoc_garp` (gratuitous ARP for a client once authorized), and `twt`
    (802.11ax Target Wake Time on both radios, as a real U6 Pro runs it;
    `"twt": false` keeps TP-Link's off). The driver takes it only while the

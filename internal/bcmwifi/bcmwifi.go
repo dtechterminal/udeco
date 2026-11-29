@@ -189,9 +189,11 @@ type Applier struct {
 	liveCh   map[string]int // band -> live control channel (LiveChannel)
 	// tempDeny: vif -> station -> end of its ban (tempdeny.go)
 	tempDeny map[string]map[string]time.Time
-	// ssidsDown: the uplink-loss hold (ssidhold.go); connRed: the LED may
-	// show its red blink (uplinkled.go)
+	// ssidsDown: the uplink-loss hold (ssidhold.go); ctlLost: the agent
+	// reports the controller unreachable (ControllerLost); connRed: the
+	// LED may show a red conn state (uplinkled.go)
 	ssidsDown bool
+	ctlLost   bool
 	connRed   bool
 
 	sleep func(time.Duration)

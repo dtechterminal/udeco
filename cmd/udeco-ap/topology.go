@@ -66,6 +66,9 @@ type topology struct {
 	gwIP        atomic.Value // string: the gateway's IP (guest policy)
 	gwMAC       atomic.Value // string: the gateway's MAC (guest policy: the only L2 peer guests may reach)
 	uplinkName  atomic.Value // string: uplink, for the worker (port VLANs never change it)
+	// wired: the Ethernet ports of the last reading, sorted, for the
+	// uplink watcher while no uplink is known (uplink.go)
+	wired atomic.Pointer[[]string]
 }
 
 type lldpAnnounce struct {
@@ -179,6 +182,12 @@ func (a *agent) observeReading(s *apstate.Snapshot, f map[string]any) {
 	}
 
 	// uplink
+	wired := make([]string, 0, len(ports))
+	for n := range ports {
+		wired = append(wired, n)
+	}
+	sort.Strings(wired)
+	t.wired.Store(&wired)
 	var carrier []string
 	for n, p := range ports {
 		if p.Up && t.removed[n] == "" {

@@ -205,7 +205,9 @@ func (a *Applier) handback(ctx context.Context) error {
 	a.applied = nil
 	a.tempDeny = nil    // the baseline restored TP-Link's filters (tempdeny.go)
 	a.ssidsDown = false // and its BSS states (ssidhold.go)
-	// and the LED leaves the uplink-loss blink (uplinkled.go)
+	// and the LED leaves the uplink-loss blink and the controller-loss red
+	// (uplinkled.go): TP-Link's conn-indicator drives it again
+	a.ctlLost = false
 	if a.connRed {
 		a.setConn(ctx, connStateOnline)
 	}

@@ -816,6 +816,9 @@ func TestApplyErrorStillOwned(t *testing.T) {
 func TestRollbackNoBaseline(t *testing.T) {
 	h := newHarness(t, func(c *Config, o *options) {
 		c.Takeover, c.Apply = true, true
+		// the rollback's own hand-back, not the one after a sustained
+		// silence (ctlloss.go, TestControllerLossHandBack)
+		c.ControllerLoss = new(bool)
 		o.t.enforceEvery = 10 * time.Millisecond
 	})
 	h.ctl.queue(adoptReply, provisionReply(testCfg))

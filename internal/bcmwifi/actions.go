@@ -269,7 +269,8 @@ const (
 // often "ap-lost" (red blink, the mesh master not yet seen) or "offline".
 // "on" therefore also sets conn to "online" (verified on .232, 2026-11-19:
 // event [1,2] red blink -> [1,0] steady green), or to "ap-lost" while the
-// uplink-loss hold stands (uplinkled.go): LED on must not hide it. Locate
+// uplink-loss hold stands, or "offline" while the agent reports the
+// controller unreachable (uplinkled.go): LED on must not hide either. Locate
 // leaves conn alone, so the red blink is back once the green one ends.
 //
 // The daemon has no white or blue pattern (green, red, a cyan WPS blink), so
@@ -284,17 +285,16 @@ func (a *Applier) LED(ctx context.Context, mode string) error {
 	}
 	dark := ev("off", "off")
 	lit := ev("off", "done")
-	// during the uplink-loss hold conn stays "ap-lost" (uplinkled.go)
-	conn := connCall(connStateOnline)
-	if a.ssidsDown {
-		conn = connCall(connStateLost)
-	}
+	// during the uplink-loss hold conn stays "ap-lost", with the
+	// controller unreachable "offline" (uplinkled.go)
+	state := a.connState()
+	conn := connCall(state)
 	var calls [][]string
 	switch strings.ToLower(mode) {
 	case LEDOn:
 		a.ledOn = true
 		calls = [][]string{conn, lit}
-		if a.ssidsDown && !a.o.DryRun {
+		if state != connStateOnline && !a.o.DryRun {
 			a.connRed = true
 		}
 	case LEDOff:
@@ -318,7 +318,7 @@ func (a *Applier) LED(ctx context.Context, mode string) error {
 		if err := a.run(ctx, append([]string{"ubus"}, c...)...); err != nil {
 			return fmt.Errorf("bcmwifi: LED %s: %w", mode, err)
 		}
-		if c[2] == "conn" && !a.ssidsDown {
+		if c[2] == "conn" && state == connStateOnline {
 			a.connRed = false
 		}
 	}

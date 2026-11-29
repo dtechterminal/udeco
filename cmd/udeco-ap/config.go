@@ -262,6 +262,17 @@ type Config struct {
 	// devices at about 30 s). Absent or 0: the controller's interval.
 	// Seconds; range: informEveryKey.
 	InformEveryS int `json:"inform_every_s,omitempty"`
+	// ControllerLoss (takeover, Deco only): absent or true hands the unit
+	// back to TP-Link (its Wi-Fi, services and fences) and drops to observe
+	// once no inform has been answered for ControllerLossS, with the
+	// reason in the force-observe marker; the first answered inform after
+	// that brings the takeover back (ctlloss.go, reach.go releaseObserve).
+	// Never while the controller answers. false: the takeover stays
+	// whatever the controller does.
+	ControllerLoss *bool `json:"controller_loss,omitempty"`
+	// ControllerLossS is that silence. Seconds; range and default:
+	// controllerLossKey (never under controllerWindow).
+	ControllerLossS int `json:"controller_loss_s,omitempty"`
 }
 
 // The values of the log key.
@@ -291,6 +302,10 @@ var (
 	loginLockFailOpenKey = secondsKey{name: "login_lock_failopen_s", min: 60, max: 3600, def: 600}
 	// inform_every_s, the agent's own minimum inform rate (0: off)
 	informEveryKey = secondsKey{name: "inform_every_s", min: 5, max: 60, def: 0}
+	// controller_loss_s, the controller's silence before the hand-back:
+	// at least controllerWindow (reach.go), so a controller that counts as
+	// reachable never sees one
+	controllerLossKey = secondsKey{name: "controller_loss_s", min: 600, max: 86400, def: 900}
 )
 
 // check refuses a set value (v != 0) outside the key's range.
@@ -335,7 +350,9 @@ func keyNames(ks []keySet) string {
 	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
-// decoOnlyKeys are the keys platform jio-mtk refuses. Not among them:
+// decoOnlyKeys are the keys platform jio-mtk refuses (controller_loss
+// and controller_loss_s: the Garage's gateway guard, deploy/jio-start.sh,
+// is its own way back to Jio's firmware). Not among them:
 // wpa3 (SAE on the 5 GHz radio only: the MT7663 driver has it), min_rates
 // (the 2.4 GHz radio's BasicRate, mtkwifi minRate), mdns_bridge
 // (internal/mdnsbr on bdg2 and the br-v<vid> bridges), sta_snoop (the
@@ -346,7 +363,8 @@ func keyNames(ks []keySet) string {
 func (c *Config) decoOnlyKeys() []keySet {
 	return []keySet{{"hotspot2", c.Hotspot2}, {"egress", c.Egress},
 		{"twt", c.TWT != nil}, {"uplink_ssid_down", c.UplinkSSIDDown != nil},
-		{"uplink_gateway_down", c.UplinkGatewayDown}, {"rx_desense", c.RxDesense}}
+		{"uplink_gateway_down", c.UplinkGatewayDown}, {"rx_desense", c.RxDesense},
+		{"controller_loss", c.ControllerLoss != nil}, {controllerLossKey.name, c.ControllerLossS != 0}}
 }
 
 // jioOnlyKeys are the keys only platform jio-mtk takes
@@ -382,6 +400,17 @@ func (c *Config) loginLock() bool {
 // informEvery is the agent's own longest wait between answered informs
 // (0: the controller's interval alone).
 func (c *Config) informEvery() time.Duration { return informEveryKey.of(c.InformEveryS) }
+
+// controllerLoss: the hand-back after a sustained controller silence runs
+// (takeover on the Deco, unless controller_loss is false; ctlloss.go).
+func (c *Config) controllerLoss() bool {
+	return c.Takeover && !c.jio() && (c.ControllerLoss == nil || *c.ControllerLoss)
+}
+
+// controllerLossAfter is that silence, never under controllerWindow.
+func (c *Config) controllerLossAfter() time.Duration {
+	return max(controllerLossKey.of(c.ControllerLossS), controllerWindow)
+}
 
 func (c *Config) loginLockFailOpen() time.Duration {
 	return loginLockFailOpenKey.of(c.LoginLockFailOpenS)
@@ -581,6 +610,15 @@ func (c *Config) validate() error {
 	}
 	if err := informEveryKey.check(c.InformEveryS); err != nil {
 		return err
+	}
+	if (c.ControllerLoss != nil || c.ControllerLossS != 0) && !c.Takeover {
+		return errors.New("config: controller_loss and " + controllerLossKey.name + " need takeover (observe mode never changes the unit)")
+	}
+	if err := controllerLossKey.check(c.ControllerLossS); err != nil {
+		return err
+	}
+	if c.ControllerLossS != 0 && !c.controllerLoss() {
+		return errors.New("config: " + controllerLossKey.name + " needs controller_loss (not false)")
 	}
 	if c.LoginLockFailOpenS != 0 && !c.loginLock() {
 		return errors.New("config: " + loginLockFailOpenKey.name + " needs the login lock (takeover and apply, login_lock not false)")

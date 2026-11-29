@@ -172,6 +172,22 @@ func (a *Applier) Rollback(ctx context.Context) error {
 	return a.rollback(ctx, nil)
 }
 
+// HandBack returns Wi-Fi to TP-Link whatever last-good holds: Rollback's
+// hand-back alone (the agent's hand-back after a sustained controller
+// silence, cmd/udeco-ap ctlloss.go). Like there it is best effort, and
+// ErrNoBaseline without a baseline; TP-Link's daemons are the agent's
+// (decosys.Restore).
+func (a *Applier) HandBack(ctx context.Context) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.o.DryRun {
+		st, _, err := a.handbackSteps(ctx)
+		a.logPlan("dry-run hand back to TP-Link", Plan{Steps: st})
+		return err
+	}
+	return a.handback(ctx)
+}
+
 // rollbackTimeout bounds the rollback Apply runs after a failure: a
 // last-good apply plus its verification, then a hand-back.
 const rollbackTimeout = 3 * time.Minute

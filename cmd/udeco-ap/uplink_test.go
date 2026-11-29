@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dtechterminal/udeco/internal/apstate"
 	"github.com/dtechterminal/udeco/internal/bcmwifi"
 	"github.com/dtechterminal/udeco/internal/mtkwifi"
 )
@@ -140,8 +141,8 @@ func TestUplinkLossWaits(t *testing.T) {
 	wantCalls(t, "done", u.step(time.Minute, true))
 }
 
-// Outside takeover, before the Wi-Fi is live, without a tracked uplink or
-// a readable carrier: nothing. A drop to observe mode forgets the hold
+// Outside takeover, before the Wi-Fi is live, without a tracked uplink (and
+// no reading's ports to fall back to) or a readable carrier: nothing. A drop to observe mode forgets the hold
 // (the hand-back put TP-Link's BSSes back).
 func TestUplinkLossQuiet(t *testing.T) {
 	u := newUpUnit(t, nil)
@@ -280,4 +281,53 @@ func TestUplinkLEDReleasedAtStop(t *testing.T) {
 	if _, ok := any((*mtkwifi.Applier)(nil)).(ledReleaser); !ok {
 		t.Error("the jio-mtk backend has no release: its red blink would outlive the agent")
 	}
+}
+
+// No uplink port known (the PHYs were off before the agent saw a link):
+// no carrier on any Ethernet port of the last reading is a lost uplink,
+// with the same timers, waits and event; carrier on any port again brings
+// the SSIDs back. With no port known at all, nothing (TestUplinkLossQuiet).
+// uplink_ssid_down false starts no watcher at all.
+func TestUplinkLossNoUplinkKnown(t *testing.T) {
+	u := newUpUnit(t, nil)
+	carr := map[string]bool{"eth0": false, "eth1": false}
+	u.h.a.o.carrier = func(dev string) (bool, bool) { v, ok := carr[dev]; return v, ok }
+	u.h.a.topo.uplinkName.Store("")
+	wired := []string{"eth0", "eth1"}
+	u.h.a.topo.wired.Store(&wired)
+	carr["eth0"] = true
+	wantCalls(t, "a port with carrier", u.step(30*time.Second, false))
+	carr["eth0"] = false
+	wantCalls(t, "4 s dark", u.step(4*time.Second, false))
+	u.h.a.wifiBusy.Store(true)
+	wantCalls(t, "an apply runs", u.step(5*time.Second, false))
+	u.h.a.wifiBusy.Store(false)
+	wantCalls(t, "dark", u.step(time.Second, false), "ssids-down")
+	carr["eth1"] = true
+	wantCalls(t, "9 s of carrier", u.step(9*time.Second, false))
+	wantCalls(t, "10 s of carrier", u.step(time.Second, false), "ssids-up")
+	logs := u.h.logs.all()
+	if !strings.Contains(logs, "EVENT: uplink port unknown (eth0, eth1) lost") || !strings.Contains(logs, "EVENT: uplink port unknown (eth0, eth1) back") {
+		t.Fatalf("no events:\n%s", logs)
+	}
+	// once an uplink is tracked, only its carrier counts
+	u.h.a.topo.uplinkName.Store("eth1")
+	carr["eth0"] = true
+	carr["eth1"] = false
+	wantCalls(t, "tracked uplink lost", u.step(5*time.Second, false), "ssids-down")
+
+	// a reading with both ports dark tracks no uplink but gives the ports
+	h0 := newHarness(t, nil)
+	h0.a.observeReading(&apstate.Snapshot{Gateway: "192.168.0.1", Ports: []apstate.Port{{Name: "eth1"}, {Name: "eth0"}, {Name: "wl0"}}}, map[string]any{})
+	if up, _ := h0.a.topo.uplinkName.Load().(string); up != "" {
+		t.Errorf("uplink %q from dark ports", up)
+	}
+	if p := h0.a.topo.wired.Load(); p == nil || strings.Join(*p, ",") != "eth0,eth1" {
+		t.Errorf("wired ports %v", p)
+	}
+
+	off := false
+	h := newHarness(t, func(c *Config, o *options) { c.Takeover, c.Apply, c.UplinkSSIDDown = true, true, &off })
+	h.a.startUplinkWatch(context.Background())
+	h.a.bg.Wait() // nothing started
 }
