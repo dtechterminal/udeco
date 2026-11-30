@@ -99,11 +99,12 @@ func TestRescueKeysReadFailureKeepsKeys(t *testing.T) {
 	os.WriteFile(p, line, 0o600)
 	srv := &device.RescueSSH{Listen: "127.0.0.1:0", HostKey: filepath.Join(d, device.SSHHostKeyFile), Logf: t.Logf}
 	defer srv.Close()
-	var sig, noted string
+	var rk rescueKeysRead
+	var noted string
 	var events, logged []string
 	event := func(m string) { events = append(events, m) }
 	logf := func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
-	serveRescueKeys(srv, []string{p}, &sig, &noted, event, logf)
+	serveRescueKeys(srv, []string{p}, &rk, &noted, event, logf)
 	if srv.Keys() != 1 || srv.Addr() == nil {
 		t.Fatalf("%d keys, listening %v", srv.Keys(), srv.Addr())
 	}
@@ -113,26 +114,82 @@ func TestRescueKeysReadFailureKeepsKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 3 {
-		serveRescueKeys(srv, []string{p}, &sig, &noted, event, logf)
+		serveRescueKeys(srv, []string{p}, &rk, &noted, event, logf)
 	}
 	if srv.Keys() != 1 || srv.Addr() == nil {
 		t.Errorf("after a failed read: %d keys, listening %v; want the key kept and the listener up (events %q)", srv.Keys(), srv.Addr(), events)
 	}
-	n := 0
-	for _, l := range logged {
-		if strings.Contains(l, "the keys stay as they were") {
-			n++
-		}
-	}
-	if n != 1 {
+	if n := countLogged(logged, "keys stay as they were"); n != 1 {
 		t.Errorf("the failure logged %d times, want once: %q", n, logged)
 	}
 	// readable again, with no key: read at the next pass
 	os.Remove(p)
 	os.WriteFile(p, []byte("# none\n"), 0o600)
-	serveRescueKeys(srv, []string{p}, &sig, &noted, event, logf)
+	serveRescueKeys(srv, []string{p}, &rk, &noted, event, logf)
 	if srv.Keys() != 0 || srv.Addr() != nil {
 		t.Errorf("the readable file again: %d keys, listening %v", srv.Keys(), srv.Addr())
+	}
+}
+
+func countLogged(logged []string, s string) int {
+	n := 0
+	for _, l := range logged {
+		if strings.Contains(l, s) {
+			n++
+		}
+	}
+	return n
+}
+
+// The image's key logs in whatever /tp_data's file does: a fresh server
+// (the watchdog's -rescue-sshd, the agent's start) whose second file
+// cannot be read still listens with the first file's key, and reads the
+// second again every pass, so its keys join once it reads.
+func TestRescueKeysUnreadableFileKeepsTheOthers(t *testing.T) {
+	_, a := ownerKey(t)
+	_, b := ownerKey(t)
+	d := t.TempDir()
+	image, conf := filepath.Join(d, "image_keys"), filepath.Join(d, "conf_keys")
+	os.WriteFile(image, a, 0o644)
+	if err := os.Mkdir(conf, 0o700); err != nil { // read fails: EISDIR
+		t.Fatal(err)
+	}
+	paths := []string{image, conf}
+	srv := &device.RescueSSH{Listen: "127.0.0.1:0", HostKey: filepath.Join(d, device.SSHHostKeyFile), Logf: t.Logf}
+	defer srv.Close()
+	var rk rescueKeysRead
+	var noted string
+	var events, logged []string
+	event := func(m string) { events = append(events, m) }
+	logf := func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
+	for range 3 {
+		serveRescueKeys(srv, paths, &rk, &noted, event, logf)
+	}
+	if srv.Keys() != 1 || srv.Addr() == nil {
+		t.Fatalf("fresh server, %s unreadable: %d keys, listening %v; want the image's 1 key and a listener (events %q)", conf, srv.Keys(), srv.Addr(), events)
+	}
+	if n := countLogged(logged, "keys stay as they were"); n != 1 {
+		t.Errorf("the failure logged %d times, want once: %q", n, logged)
+	}
+	// the second file reads: its keys join at the next pass
+	os.Remove(conf)
+	os.WriteFile(conf, append(append([]byte{}, a...), b...), 0o600)
+	serveRescueKeys(srv, paths, &rk, &noted, event, logf)
+	if srv.Keys() != 2 || srv.Addr() == nil {
+		t.Errorf("after %s read: %d keys, listening %v; want 2", conf, srv.Keys(), srv.Addr())
+	}
+	// unreadable again: the keys of its last good read stay
+	os.Remove(conf)
+	os.Mkdir(conf, 0o700)
+	serveRescueKeys(srv, paths, &rk, &noted, event, logf)
+	if srv.Keys() != 2 || srv.Addr() == nil {
+		t.Errorf("%s unreadable again: %d keys, listening %v; want its keys kept", conf, srv.Keys(), srv.Addr())
+	}
+	// the image's file goes: the other's keys stay
+	os.Remove(image)
+	serveRescueKeys(srv, paths, &rk, &noted, event, logf)
+	if srv.Keys() != 2 || srv.Addr() == nil {
+		t.Errorf("image file gone, %s unreadable: %d keys, listening %v; want 2", conf, srv.Keys(), srv.Addr())
 	}
 }
 

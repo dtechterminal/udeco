@@ -130,7 +130,7 @@ type rescueState struct {
 	flagMod time.Time // rescue-open's mtime when first seen
 	flagAt  float64   // the uptime it was first seen at
 	srv     *device.RescueSSH
-	keysSig string // the keys file last read ("-" missing)
+	keys    rescueKeysRead
 	noted   string // the listener state last put in the event log
 }
 
@@ -284,16 +284,16 @@ func (a *agent) rescueKeys() {
 			Site: device.SiteOptions{Shell: a.o.siteShell, Home: a.dev("/root"), Path: agentPATH, MaxConns: 4,
 				AuthTimeout: rescueAuthTimeout, IdleTimeout: 30 * time.Minute}}
 	}
-	serveRescueKeys(st.srv, rescueKeyFiles(a.o.root, a.o.base), &st.keysSig, &st.noted, a.event, a.logf)
+	serveRescueKeys(st.srv, rescueKeyFiles(a.o.root, a.o.base), &st.keys, &st.noted, a.event, a.logf)
 }
 
 // serveRescueKeys is the keys files' part of the agent and of
-// -rescue-sshd: the keys are every file's (rescueKeyFiles), all read again
-// when one changed (sig: each one's size and mtime, "-" missing); the
-// listener runs while there is a key and is re-tried while it cannot bind.
-// A change of the listener's state is one event (noted).
-func serveRescueKeys(srv *device.RescueSSH, paths []string, sig, noted *string, event func(string), logf func(string, ...any)) {
-	readRescueKeys(srv, paths, sig, logf)
+// -rescue-sshd: the keys are every file's (rescueKeyFiles), each read
+// again when it changed (readRescueKeys, rk); the listener runs while
+// there is a key and is re-tried while it cannot bind. A change of the
+// listener's state is one event (noted).
+func serveRescueKeys(srv *device.RescueSSH, paths []string, rk *rescueKeysRead, noted *string, event func(string), logf func(string, ...any)) {
+	readRescueKeys(srv, paths, rk, logf)
 	path := strings.Join(paths, " and ")
 	note := func(state, msg string) {
 		if *noted != state {
@@ -317,57 +317,80 @@ func serveRescueKeys(srv *device.RescueSSH, paths []string, sig, noted *string, 
 	}
 }
 
-// readRescueKeys hands srv the keys of every file when one changed (sig);
-// a key gone ends its sessions (RescueSSH.SetKeys). It never starts the
-// listener: a draining -rescue-sshd reads the keys too (drainRescueSSHD).
+// rescueKeysRead is what readRescueKeys last read, per keys file; the
+// zero value reads every file.
+type rescueKeysRead struct {
+	files map[string]*rescueKeysOf
+}
+
+// rescueKeysOf is one keys file's part of rescueKeysRead.
+type rescueKeysOf struct {
+	stat   string // size and mtime at the last good read ("-" missing)
+	read   bool   // keys are the file's at stat
+	keys   []ssh.PublicKey
+	failed string // the read failure last logged
+}
+
+// readRescueKeys hands srv the keys of every file when one changed (its
+// size or mtime); a key gone ends its sessions (RescueSSH.SetKeys). It
+// never starts the listener: a draining -rescue-sshd reads the keys too
+// (drainRescueSSHD).
 //
 // A file that cannot be read (anything but missing: EIO on flash, EMFILE,
-// ENOMEM) changes nothing: the keys and sessions stay as they were and
-// sig is not taken, so the next pass reads again (a failure taken as "no
-// key" would close the listener until the file changed). sig then holds
-// the failure ("!..."), which no stat signature equals, so the same
-// failure is logged once.
-func readRescueKeys(srv *device.RescueSSH, paths []string, sig *string, logf func(string, ...any)) {
-	var sigs []string
+// ENOMEM) keeps the keys of its last good read, none on a fresh server,
+// and is read again every pass until it reads (a failure taken as "no
+// key" would close the listener until the file changed). The other files
+// count as ever: the image's key logs in whatever /tp_data's file does.
+// The same failure is logged once.
+func readRescueKeys(srv *device.RescueSSH, paths []string, rk *rescueKeysRead, logf func(string, ...any)) {
+	if rk.files == nil {
+		rk.files = map[string]*rescueKeysOf{}
+	}
+	changed := false
 	for _, p := range paths {
+		f := rk.files[p]
+		if f == nil {
+			// a fresh server takes its keys even when no file reads
+			f = &rescueKeysOf{}
+			rk.files[p] = f
+			changed = true
+		}
 		cur := "-"
 		if fi, err := os.Stat(p); err == nil {
 			cur = fmt.Sprintf("%d %d", fi.Size(), fi.ModTime().UnixNano())
 		}
-		sigs = append(sigs, cur)
-	}
-	cur := strings.Join(sigs, ",")
-	if cur == *sig {
-		return
-	}
-	var all []ssh.PublicKey
-	var skips []string
-	seen := map[string]bool{}
-	for _, p := range paths {
+		if f.read && cur == f.stat {
+			continue
+		}
 		b, err := os.ReadFile(p)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			failed := "!" + cur + " " + p + ": " + err.Error()
-			if failed != *sig {
-				logf("rescue SSH: %s: %v (the keys stay as they were; read again every pass)", p, err)
+			if f.failed != err.Error() {
+				f.failed = err.Error()
+				logf("rescue SSH: %s: %v (its keys stay as they were; read again every pass)", p, err)
 			}
-			*sig = failed
-			return
+			f.read = false
+			continue
 		}
 		keys, skipped := device.ParseRescueKeys(b)
 		for _, s := range skipped {
-			skips = append(skips, p+" "+s)
+			logf("rescue SSH: %s %s: skipped", p, s)
 		}
-		for _, k := range keys {
+		*f = rescueKeysOf{stat: cur, read: true, keys: keys}
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	var all []ssh.PublicKey
+	seen := map[string]bool{}
+	for _, p := range paths {
+		for _, k := range rk.files[p].keys {
 			if m := string(k.Marshal()); !seen[m] {
 				seen[m] = true
 				all = append(all, k)
 			}
 		}
 	}
-	for _, s := range skips {
-		logf("rescue SSH: %s: skipped", s)
-	}
-	*sig = cur
 	srv.SetKeys(all)
 }
 
@@ -530,7 +553,8 @@ func serveRescueSSHD(ctx context.Context, o rescueSSHDOptions) error {
 	// on every pass, and each must not write the same state to the ring
 	// on flash again (deploy/rescue.sh forgets them when the rescue closes)
 	notedPath := filepath.Join(run, fmt.Sprintf("%s.%d", rescueSSHDNotedFile, port))
-	sig, noted := "", ""
+	var rk rescueKeysRead
+	noted := ""
 	if b, err := os.ReadFile(notedPath); err == nil {
 		noted = strings.TrimSpace(string(b))
 		if noted != "" {
@@ -550,7 +574,7 @@ func serveRescueSSHD(ctx context.Context, o rescueSSHDOptions) error {
 		}
 		first = false
 		was := noted
-		serveRescueKeys(srv, keys, &sig, &noted, event, o.logf)
+		serveRescueKeys(srv, keys, &rk, &noted, event, o.logf)
 		if noted != was {
 			os.MkdirAll(run, 0o700)
 			if err := os.WriteFile(notedPath, []byte(noted+"\n"), 0o600); err != nil {
@@ -562,7 +586,7 @@ func serveRescueSSHD(ctx context.Context, o rescueSSHDOptions) error {
 		}
 		select {
 		case <-ctx.Done():
-			rekey := func() { readRescueKeys(srv, keys, &sig, o.logf) }
+			rekey := func() { readRescueKeys(srv, keys, &rk, o.logf) }
 			if o.drain {
 				pid := o.pid
 				if pid == 0 {

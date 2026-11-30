@@ -785,15 +785,16 @@ func TestRescueKeysFromEveryFile(t *testing.T) {
 	os.WriteFile(conf, append(append([]byte{}, a...), b...), 0o600)
 	srv := &device.RescueSSH{Listen: "127.0.0.1:0", HostKey: filepath.Join(d, device.SSHHostKeyFile), Logf: t.Logf}
 	defer srv.Close()
-	var sig, noted string
+	var rk rescueKeysRead
+	var noted string
 	var events []string
 	event := func(m string) { events = append(events, m) }
-	serveRescueKeys(srv, []string{image, conf}, &sig, &noted, event, t.Logf)
+	serveRescueKeys(srv, []string{image, conf}, &rk, &noted, event, t.Logf)
 	if n := srv.Keys(); n != 2 || srv.Addr() == nil {
 		t.Fatalf("%d keys, listening %v; want 2 and a listener (events %q)", n, srv.Addr(), events)
 	}
 	os.Remove(conf) // a factory default: the image's key stays
-	serveRescueKeys(srv, []string{image, conf}, &sig, &noted, event, t.Logf)
+	serveRescueKeys(srv, []string{image, conf}, &rk, &noted, event, t.Logf)
 	if n := srv.Keys(); n != 1 || srv.Addr() == nil {
 		t.Errorf("after the config's keys went: %d keys, listening %v; want the image's 1", n, srv.Addr())
 	}
