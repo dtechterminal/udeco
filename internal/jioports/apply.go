@@ -33,6 +33,8 @@ type Bridger interface {
 // Options configures a Manager.
 type Options struct {
 	B Bridger
+	// Layout is the unit's ports (nil: the JCOW414's).
+	Layout *Layout
 	// Unlocked are the LAN ports (1-3) the controller may change besides
 	// ports 2 and 3, which it always may (config ports_unlocked). Port 1
 	// is locked unless listed.
@@ -48,6 +50,7 @@ type Options struct {
 // Manager applies the controller's port VLANs.
 type Manager struct {
 	o      Options
+	l      *Layout
 	locked map[int]bool
 	noted  map[string]bool // notes already logged (one line per change)
 	// failed: unit port -> the setting whose change failed or was
@@ -68,10 +71,14 @@ func New(o Options) *Manager {
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
 	}
-	if o.Uplink == nil {
-		o.Uplink = func() string { return Untagged(UplinkPhys) }
+	l := o.Layout
+	if l == nil {
+		l = JCOW414
 	}
-	m := &Manager{o: o, locked: map[int]bool{1: true}, noted: map[string]bool{}, failed: map[int]failure{}}
+	if o.Uplink == nil {
+		o.Uplink = func() string { return l.Untagged(l.UplinkPhys) }
+	}
+	m := &Manager{o: o, l: l, locked: map[int]bool{1: true}, noted: map[string]bool{}, failed: map[int]failure{}}
 	for _, p := range o.Unlocked {
 		delete(m.locked, p)
 	}
@@ -80,7 +87,7 @@ func New(o Options) *Manager {
 
 // Locked reports whether the controller may not change port phys: the
 // uplink always, port 1 unless unlocked.
-func (m *Manager) Locked(phys int) bool { return phys == UplinkPhys || m.locked[phys] }
+func (m *Manager) Locked(phys int) bool { return phys == m.l.UplinkPhys || m.locked[phys] }
 
 // Live is a LAN port as it is now.
 type Live struct {
@@ -92,7 +99,7 @@ type Live struct {
 
 // live reads port phys.
 func (m *Manager) live(phys int) Live {
-	l := Live{Bridge: m.o.B.BridgeOf(Untagged(phys)), Tagged: m.o.B.PortVLANDevs(Parent(phys)), TaggedBr: map[int]string{}}
+	l := Live{Bridge: m.o.B.BridgeOf(m.l.Untagged(phys)), Tagged: m.o.B.PortVLANDevs(m.l.Parent(phys)), TaggedBr: map[int]string{}}
 	for v, d := range l.Tagged {
 		l.TaggedBr[v] = m.o.B.BridgeOf(d)
 	}
@@ -145,7 +152,7 @@ func matchBridge(br string, native int, lan string) bool {
 // usedVLANs are the VLAN bridges the LAN ports use now.
 func (m *Manager) usedVLANs() map[int]bool {
 	out := map[int]bool{}
-	for _, p := range LANPorts {
+	for _, p := range m.l.LANPorts {
 		l := m.live(p)
 		if s := vlanBrRE.FindStringSubmatch(l.Bridge); s != nil {
 			v, _ := strconv.Atoi(s[1])
@@ -162,11 +169,11 @@ func (m *Manager) usedVLANs() map[int]bool {
 // may change.
 func (m *Manager) wantedVLANs(w Want) map[int]bool {
 	out := map[int]bool{}
-	for _, p := range LANPorts {
+	for _, p := range m.l.LANPorts {
 		if m.Locked(p) {
 			continue
 		}
-		for _, v := range w.Port(Idx(p)).VLANs() {
+		for _, v := range w.Port(m.l.Idx(p)).VLANs() {
 			out[v] = true
 		}
 	}
@@ -211,8 +218,8 @@ func (m *Manager) Apply(ctx context.Context, w Want) Report {
 	r := newReport()
 	m.Prepare(w)
 	uplink := m.o.Uplink()
-	for _, p := range LANPorts {
-		want := w.Port(Idx(p))
+	for _, p := range m.l.LANPorts {
+		want := w.Port(m.l.Idx(p))
 		l := m.live(p)
 		switch {
 		case m.Locked(p):
@@ -223,7 +230,7 @@ func (m *Manager) Apply(ctx context.Context, w Want) Report {
 				r.note("port %d is locked and is not on the plain LAN now (%s): left as it is", p, m.describe(l))
 			}
 			continue
-		case Untagged(p) == uplink:
+		case m.l.Untagged(p) == uplink:
 			r.note("port %d is the uplink now: the controller's setting (%s) is not applied", p, want)
 			continue
 		case m.is(l, want):
@@ -300,7 +307,7 @@ func (m *Manager) applyPort(ctx context.Context, p int, want PortWant, l Live) (
 		steps++
 	}
 	if native := nativeOf(want); !matchBridge(l.Bridge, native, m.o.B.LANBridge()) {
-		if err := m.o.B.PortToBridge(ctx, Untagged(p), native); err != nil {
+		if err := m.o.B.PortToBridge(ctx, m.l.Untagged(p), native); err != nil {
 			return steps, err
 		}
 		steps++
@@ -314,7 +321,7 @@ func (m *Manager) applyPort(ctx context.Context, p int, want PortWant, l Live) (
 		if d, ok := l.Tagged[v]; ok && l.TaggedBr[v] == unit.VLANBridge(v) && m.o.B.Exists(d) {
 			continue
 		}
-		if _, err := m.o.B.EnsurePortVLAN(ctx, Parent(p), v); err != nil {
+		if _, err := m.o.B.EnsurePortVLAN(ctx, m.l.Parent(p), v); err != nil {
 			return steps, err
 		}
 		steps++
@@ -402,13 +409,13 @@ func (m *Manager) putBack(ctx context.Context, p int, back *PortWant) error {
 
 // managed reports whether the agent may change port p now: not locked and
 // not the uplink.
-func (m *Manager) managed(p int) bool { return !m.Locked(p) && Untagged(p) != m.o.Uplink() }
+func (m *Manager) managed(p int) bool { return !m.Locked(p) && m.l.Untagged(p) != m.o.Uplink() }
 
 // OffLAN lists the ports the agent may change that are not on the plain
 // LAN now (untagged LAN, no tagged VLANs).
 func (m *Manager) OffLAN() []int {
 	var out []int
-	for _, p := range LANPorts {
+	for _, p := range m.l.LANPorts {
 		if m.managed(p) && !m.is(m.live(p), PortWant{}) {
 			out = append(out, p)
 		}
@@ -426,7 +433,7 @@ func (m *Manager) Revert(ctx context.Context, back map[int]PortWant, failed map[
 	if m.o.DryRun {
 		return r
 	}
-	for _, p := range LANPorts {
+	for _, p := range m.l.LANPorts {
 		b, ok := back[p]
 		if !ok || !m.managed(p) {
 			continue
@@ -458,7 +465,7 @@ func (m *Manager) MarkFailed(p int, want string) { m.failed[p] = failure{want: w
 // it); what still fails is in the notes and is retried at the next call.
 func (m *Manager) Settle(ctx context.Context) Report {
 	r := newReport()
-	for _, p := range LANPorts {
+	for _, p := range m.l.LANPorts {
 		if _, ok := m.failed[p]; ok && m.managed(p) {
 			m.holdBack(ctx, p, m.live(p), &r)
 		}
@@ -480,7 +487,7 @@ func (m *Manager) rollback(ctx context.Context, p int) error {
 		}
 	}
 	if l.Bridge != m.o.B.LANBridge() {
-		if err := m.o.B.PortToBridge(ctx, Untagged(p), 0); err != nil {
+		if err := m.o.B.PortToBridge(ctx, m.l.Untagged(p), 0); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -497,7 +504,7 @@ func (m *Manager) Restore(ctx context.Context) Report {
 	if m.o.DryRun {
 		return r
 	}
-	for _, p := range LANPorts {
+	for _, p := range m.l.LANPorts {
 		if !m.managed(p) {
 			continue
 		}

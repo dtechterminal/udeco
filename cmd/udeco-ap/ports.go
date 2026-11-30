@@ -52,15 +52,20 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/dtechterminal/udeco/internal/apstate"
+	"github.com/dtechterminal/udeco/internal/bcmwifi"
 	"github.com/dtechterminal/udeco/internal/jioports"
 	"github.com/dtechterminal/udeco/internal/translate"
 )
+
+// The Deco's Wi-Fi applier bridges its LAN port (internal/bcmwifi ports.go).
+var _ jioports.Bridger = (*bcmwifi.Applier)(nil)
 
 // portState: ctr belongs to the loop goroutine; mgr (set at setup) and
 // want are used under mu (the worker and the port monitor); w under w.mu.
@@ -95,12 +100,15 @@ type portPending struct {
 }
 
 // portsOn reports whether the unit reports LAN ports (jio-mtk as the
-// UAP-IW-HD: Config.hasLANPorts).
-func (a *agent) portsOn() bool { return a.cfg.jio() && a.cfg.hasLANPorts() }
+// UAP-IW-HD, a Deco as the U6 In-Wall: Config.hasLANPorts).
+func (a *agent) portsOn() bool { return a.cfg.hasLANPorts() }
+
+// lay is the unit's ports (Config.portLayout).
+func (a *agent) lay() *jioports.Layout { return a.cfg.portLayout() }
 
 // portLocked: the uplink always, port 1 unless ports_unlocked lists it.
 func (a *agent) portLocked(phys int) bool {
-	if phys == jioports.UplinkPhys {
+	if phys == a.lay().UplinkPhys {
 		return true
 	}
 	if phys != 1 {
@@ -130,58 +138,98 @@ func (a *agent) portsSetup() bool {
 		a.logf("ports: the Wi-Fi backend cannot bridge ports: port VLANs are not applied")
 		return false
 	}
-	a.ports.mgr = jioports.New(jioports.Options{B: b, Unlocked: a.cfg.PortsUnlocked, DryRun: !a.cfg.Apply, Logf: a.logf,
+	l := a.lay()
+	if pp, ok := a.wifi.(interface{ SetPortParents([]string) }); ok {
+		var devs []string
+		for _, p := range l.LANPorts {
+			devs = append(devs, l.Parent(p))
+		}
+		pp.SetPortParents(devs)
+	}
+	a.ports.mgr = jioports.New(jioports.Options{B: b, Layout: l, Unlocked: a.cfg.PortsUnlocked, DryRun: !a.cfg.Apply, Logf: a.logf,
 		Uplink: func() string { u, _ := a.topo.uplinkName.Load().(string); return u }})
 	a.ports.w = portWatch{confirm: a.cfg.portsConfirm(), loss: a.cfg.portsLoss(), lastOK: a.o.now(),
 		pending: map[int]portPending{}, lossWant: map[int]string{}}
 	var free []string
-	for _, p := range jioports.LANPorts {
+	for _, p := range l.LANPorts {
 		if !a.portLocked(p) {
-			free = append(free, fmt.Sprint(p))
+			free = append(free, fmt.Sprintf("%d (%s)", p, l.Untagged(p)))
 		}
 	}
-	a.logf("ports: the controller's port VLANs apply to LAN port(s) %s (port 1 only with ports_unlocked; port 4 is the uplink); a change the controller does not confirm within %s is reverted, and with no answer from the controller for %s the ports go back on the LAN",
-		strings.Join(free, ","), a.ports.w.confirm, a.ports.w.loss)
+	if len(free) == 0 {
+		free = append(free, "none")
+	}
+	a.logf("ports: the controller's port VLANs apply to LAN port(s) %s (port 1 only with ports_unlocked; %s, UniFi port %d, is the uplink); a change the controller does not confirm within %s is reverted, and with no answer from the controller for %s the ports go back on the LAN",
+		strings.Join(free, ", "), l.Untagged(l.UplinkPhys), l.UplinkIdx, a.ports.w.confirm, a.ports.w.loss)
 	return true
 }
 
-// portFields gives the inform the UAP-IW-HD's five ports (loop goroutine).
+// portFields gives the inform the in-wall model's five ports (loop
+// goroutine).
 func (a *agent) portFields(f map[string]any, s *apstate.Snapshot) {
+	l := a.lay()
 	macs := map[int][]map[string]any{}
 	for _, p := range s.Ports {
-		for _, phys := range jioports.LANPorts {
-			if p.Name == jioports.Untagged(phys) && p.BridgePort > 0 {
+		for _, phys := range l.LANPorts {
+			if p.Name == l.Untagged(phys) && p.BridgePort > 0 {
 				macs[phys] = s.PortMACs(p.BridgePort)
 			}
 		}
 	}
-	for _, phys := range jioports.LANPorts {
+	for _, phys := range l.LANPorts {
 		if _, ok := macs[phys]; ok {
 			continue
 		}
 		// a port on a native VLAN is in br-vN, not in the LAN bridge
-		if rows, ok := jioports.VLANMACs(a.o.root, phys); ok {
+		if rows, ok := jioports.VLANMACsOf(a.o.root, l.Untagged(phys)); ok {
 			macs[phys] = rows
 		}
 	}
-	if a.ports.ctr == nil {
-		a.ports.ctr = jioports.NewCounters()
+	var links map[int]jioports.Link
+	var stats map[int]jioports.Stats
+	if a.cfg.jio() {
+		if a.ports.ctr == nil {
+			a.ports.ctr = jioports.NewCounters()
+		}
+		links, stats = jioports.ReadLinks(a.o.root), a.ports.ctr.Read(a.o.root)
+	} else {
+		links, stats = decoPortStats(s, l)
+		f["has_eth1"] = false // the second port is front port 1, as on a U6 In-Wall
 	}
-	links := jioports.ReadLinks(a.o.root)
-	f["port_table"] = jioports.Rows(jioports.RowsInput{Links: links, Stats: a.ports.ctr.Read(a.o.root),
-		MACs: macs, Locked: a.portLocked})
+	f["port_table"] = jioports.Rows(jioports.RowsInput{Links: links, Stats: stats,
+		MACs: macs, Locked: a.portLocked, Layout: l})
 	if it, ok := f["if_table"].([]map[string]any); ok && len(it) > 0 {
-		it[0]["num_port"] = jioports.NumPorts
+		it[0]["num_port"] = l.NumPorts
 		// eth0.4.1's speed file says nothing (EINVAL): the switch's does
-		if l := links[jioports.UplinkPhys]; l.Up {
-			it[0]["speed"], it[0]["full_duplex"] = l.Speed, l.FullDuplex
+		if ul := links[l.UplinkPhys]; ul.Up && a.cfg.jio() {
+			it[0]["speed"], it[0]["full_duplex"] = ul.Speed, ul.FullDuplex
 		}
 	}
 	if rows, ok := f["lldp_table"].([]map[string]any); ok {
 		for _, r := range rows {
-			r["local_port_idx"] = jioports.UplinkIdx
+			r["local_port_idx"] = l.UplinkIdx
 		}
 	}
+}
+
+// decoPortStats are the Deco's ports' link and counters by unit port,
+// from the snapshot's sysfs reads (the Ethernet netdevs are the ports).
+func decoPortStats(s *apstate.Snapshot, l *jioports.Layout) (map[int]jioports.Link, map[int]jioports.Stats) {
+	links, stats := map[int]jioports.Link{}, map[int]jioports.Stats{}
+	for _, phys := range append(slices.Clone(l.LANPorts), l.UplinkPhys) {
+		dev := l.Untagged(phys)
+		for _, p := range s.Ports {
+			if p.Name != dev {
+				continue
+			}
+			if p.Up {
+				links[phys] = jioports.Link{Up: true, Speed: p.Speed, FullDuplex: p.FullDuplex}
+			}
+			stats[phys] = jioports.Stats{RxBytes: p.RxBytes, TxBytes: p.TxBytes, RxPkts: p.RxPkts, TxPkts: p.TxPkts,
+				RxErrors: p.RxErrors, TxErrors: p.TxErrors, RxDropped: p.RxDropped, TxDropped: p.TxDropped, RxMulticast: p.RxMulticast}
+		}
+	}
+	return links, stats
 }
 
 // portsPrepare reads the switch section of pv and tells the Wi-Fi applier
@@ -247,12 +295,12 @@ func (a *agent) portsPending(r jioports.Report) {
 	now := a.o.now()
 	w.mu.Lock()
 	added := false
-	for _, p := range jioports.LANPorts {
+	for _, p := range a.lay().LANPorts {
 		before, ok := r.Before[p]
 		if !ok {
 			continue
 		}
-		want := a.ports.want.Port(jioports.Idx(p))
+		want := a.ports.want.Port(a.lay().Idx(p))
 		live := want.String()
 		if r.Failed[p] != nil {
 			live = jioports.PortWant{}.String()
@@ -306,7 +354,7 @@ func (a *agent) portsInformed(start time.Time) {
 	w := &a.ports.w
 	w.mu.Lock()
 	w.lastOK = a.o.now()
-	for _, p := range jioports.LANPorts {
+	for _, p := range a.lay().LANPorts {
 		if pd, ok := w.pending[p]; ok && start.After(pd.since) {
 			delete(w.pending, p)
 			a.logf("ports: port %d: %s confirmed (an inform reached the controller after the change)", p, pd.live)
@@ -374,7 +422,7 @@ func (a *agent) portsWatch(ctx context.Context) {
 	if len(back) > 0 {
 		r := m.Revert(ctx, back, failed)
 		var what []string
-		for _, p := range jioports.LANPorts {
+		for _, p := range a.lay().LANPorts {
 			if b, ok := back[p]; ok {
 				what = append(what, fmt.Sprintf("port %d %s -> %s", p, was[p], b))
 			}
@@ -410,8 +458,8 @@ func (a *agent) portsLoss(ctx context.Context, down time.Duration) {
 	off := m.OffLAN()
 	took := map[int]string{}
 	for _, p := range off {
-		if a.ports.want != nil && !a.ports.want.Port(jioports.Idx(p)).Default() {
-			took[p] = a.ports.want.Port(jioports.Idx(p)).String()
+		if a.ports.want != nil && !a.ports.want.Port(a.lay().Idx(p)).Default() {
+			took[p] = a.ports.want.Port(a.lay().Idx(p)).String()
 		}
 	}
 	w.mu.Lock()
@@ -445,7 +493,7 @@ func (a *agent) portsLoss(ctx context.Context, down time.Duration) {
 // portsFailed logs a revert's report (ports.mu held): a port it could not
 // put back is an event once; the monitor's next passes retry it.
 func (a *agent) portsFailed(r jioports.Report, why string) {
-	for _, p := range jioports.LANPorts {
+	for _, p := range a.lay().LANPorts {
 		if err := r.Failed[p]; err != nil {
 			a.event(fmt.Sprintf("ports: port %d: putting it back failed: %v (retried every %s)", p, err, a.t.portsWatch))
 		}
@@ -474,7 +522,7 @@ func (a *agent) portsLog(r jioports.Report, why string) {
 	}
 	sort.Ints(ps)
 	for _, p := range ps {
-		a.logf("ports: port %d (UniFi port %d) is %s (%s)", p, jioports.Idx(p), r.Ports[p], why)
+		a.logf("ports: port %d (UniFi port %d) is %s (%s)", p, a.lay().Idx(p), r.Ports[p], why)
 	}
 	ps = ps[:0]
 	for p := range r.Failed {

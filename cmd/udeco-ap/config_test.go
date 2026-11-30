@@ -208,3 +208,25 @@ func TestDecoModelConfig(t *testing.T) {
 		t.Error("U6IW accepted on a Deco")
 	}
 }
+
+// A Deco as a U6 In-Wall names its front port (lan_port); the port keys
+// take its one LAN port, 1; lan_port and the port keys need that model.
+func TestDecoU6IWConfig(t *testing.T) {
+	base := `{"inform_url":"http://192.168.0.1:8080/inform","console_ip":"192.168.0.1"`
+	for _, good := range []string{`,"model":"U6IW","lan_port":"eth0"}`, `,"model":"u6iw","lan_port":"eth1","ports_unlocked":[1],"ports_confirm_s":120}`} {
+		c, err := parseConfig([]byte(base + good))
+		if err != nil {
+			t.Errorf("refused %s: %v", good, err)
+			continue
+		}
+		if !c.hasLANPorts() || c.portLayout().Untagged(1) != c.LANPort || c.portLayout().Untagged(5) == c.LANPort {
+			t.Errorf("%s: layout port 1 %q port 5 %q", good, c.portLayout().Untagged(1), c.portLayout().Untagged(5))
+		}
+	}
+	for _, bad := range []string{`,"model":"U6IW"}`, `,"model":"U6IW","lan_port":"eth2"}`, `,"lan_port":"eth0"}`,
+		`,"model":"U6IW","lan_port":"eth0","ports_unlocked":[2]}`, `,"ports_unlocked":[1]}`, `,"model":"U6MP","ports_loss_s":300}`} {
+		if _, err := parseConfig([]byte(base + bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}

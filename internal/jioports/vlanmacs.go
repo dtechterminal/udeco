@@ -19,7 +19,11 @@ import (
 // clients show under the switch the uplink plugs into, not under this unit.
 // ok is false when the device is in no br-vN.
 func VLANMACs(root string, phys int) (rows []map[string]any, ok bool) {
-	dev := Untagged(phys)
+	return VLANMACsOf(root, Untagged(phys))
+}
+
+// VLANMACsOf is VLANMACs for a port's untagged device dev (Layout.Untagged).
+func VLANMACsOf(root, dev string) (rows []map[string]any, ok bool) {
 	brs, _ := filepath.Glob(filepath.Join(root, "/sys/class/net", unit.VLANBridgePrefix+"*"))
 	for _, dir := range brs {
 		m := vlanBrRE.FindStringSubmatch(filepath.Base(dir))

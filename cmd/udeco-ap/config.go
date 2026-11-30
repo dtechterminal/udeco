@@ -129,6 +129,14 @@ type Config struct {
 	// port monitor: ports.go.
 	PortsConfirmS int `json:"ports_confirm_s,omitempty"`
 	PortsLossS    int `json:"ports_loss_s,omitempty"`
+	// LANPort (a Deco, model U6IW: required) is the Ethernet port, eth0 or
+	// eth1, shown as the U6 In-Wall's front port 1; the other one is the
+	// rear uplink port 5 (internal/jioports Deco). The two jacks are alike
+	// and either may be the uplink: name the one the uplink is not plugged
+	// into. Port 1 takes the controller's port VLANs only with
+	// "ports_unlocked": [1], and never while the agent tracks it as the
+	// uplink.
+	LANPort string `json:"lan_port,omitempty"`
 	// SiteSurvey (platform jio-mtk) lets the controller's scan commands
 	// run the MediaTek driver's site survey (`iwpriv <radio> set
 	// SiteSurvey=1`, mtkwifi.CollectorOptions.FreshScan), which takes the
@@ -429,7 +437,7 @@ func (c *Config) decoOnlyKeys() []keySet {
 		{"controller_loss", c.ControllerLoss != nil}, {controllerLossKey.name, c.ControllerLossS != 0},
 		{"controller_mac", c.ControllerMAC != ""}, {"controller_loss_action", c.ControllerLossAction != ""},
 		{"rescue_port", c.RescuePort != 0}, {rescueAfterKey.name, c.RescueAfterS != 0},
-		{"rescue_open", c.RescueOpen != ""}}
+		{"rescue_open", c.RescueOpen != ""}, {"lan_port", c.LANPort != ""}}
 }
 
 // jioOnlyKeys are the keys only platform jio-mtk takes
@@ -442,8 +450,8 @@ func (c *Config) jioOnlyKeys() []keySet {
 		{"enterprise", c.Enterprise != nil}, {"ft", c.FT}}
 }
 
-// The LAN ports' keys (platform jio-mtk as the model with LAN ports):
-// ports_unlocked, the port monitor's two times, and all three.
+// The LAN ports' keys (a model with LAN ports: UHDIW on jio-mtk, U6IW on
+// a Deco): ports_unlocked, the port monitor's two times, and all three.
 func (c *Config) portsUnlockedKey() keySet {
 	return keySet{"ports_unlocked", len(c.PortsUnlocked) > 0}
 }
@@ -522,11 +530,68 @@ func (c *Config) jio() bool { return c != nil && c.Platform == PlatformJio }
 
 // hasLANPorts reports whether the configured model is reported with LAN
 // ports: one with a rear uplink jack (models.RearUplinkPort, the rule the
-// profile's switch bits follow). Of the models the agent takes that is the
-// UAP-IW-HD, on platform jio-mtk.
+// profile's switch bits follow). Of the models the agent takes those are
+// the UAP-IW-HD on platform jio-mtk and the U6 In-Wall on a Deco.
 func (c *Config) hasLANPorts() bool {
+	if c == nil {
+		return false
+	}
 	m, ok := models.Lookup(c.Model)
-	return ok && m.RearUplinkPort() > 0
+	if !ok || m.RearUplinkPort() == 0 {
+		return false
+	}
+	if c.jio() {
+		return models.JCOW414Models[c.Model]
+	}
+	return models.DecoAgentModels[c.Model]
+}
+
+// decoEthPorts are the Deco's two Ethernet ports.
+var decoEthPorts = []string{"eth0", "eth1"}
+
+// portLayout is the unit's ports as the model with LAN ports shows them
+// (hasLANPorts): the JCOW414's switch ports, or the Deco's lan_port and
+// the other Ethernet port as the uplink.
+func (c *Config) portLayout() *jioports.Layout {
+	if c.jio() {
+		return jioports.JCOW414
+	}
+	up := decoEthPorts[0]
+	if c.LANPort == up {
+		up = decoEthPorts[1]
+	}
+	return jioports.Deco(c.LANPort, up)
+}
+
+// checkPorts checks the LAN ports' keys against the model.
+func (c *Config) checkPorts() error {
+	unlocked, timers := c.portsUnlockedKey(), c.portTimerKeys()
+	if !c.hasLANPorts() {
+		with := fmt.Sprintf("a model with LAN ports (%s on platform %s, %s on a Deco)", models.ModelUHDIW, PlatformJio, models.ModelU6IW)
+		switch {
+		case unlocked.set:
+			return fmt.Errorf("config: %s needs %s", unlocked.name, with)
+		case anySet(timers):
+			return fmt.Errorf("config: %s need %s", keyNames(timers), with)
+		}
+		return nil
+	}
+	if err := portsConfirmKey.check(c.PortsConfirmS); err != nil {
+		return err
+	}
+	if err := portsLossKey.check(c.PortsLossS); err != nil {
+		return err
+	}
+	l := c.portLayout()
+	seen := map[int]bool{}
+	for _, p := range c.PortsUnlocked {
+		if lan := l.LANPorts; !slices.Contains(lan, p) || seen[p] {
+			return fmt.Errorf("config: %s %v: want distinct LAN ports %d-%d (port %d is the uplink and is never changed)",
+				unlocked.name, c.PortsUnlocked, lan[0], lan[len(lan)-1], l.UplinkPhys)
+		}
+		seen[p] = true
+	}
+	return nil
 }
 
 // deprecations are the renamed keys the config still uses, for the
@@ -603,34 +668,19 @@ func (c *Config) validate() error {
 	switch c.Platform {
 	case "":
 		if !models.DecoAgentModels[c.Model] {
-			return fmt.Errorf("config: model %q: a Deco is reported as %s (U6-Lite, the default) or %s (U6-Mesh-Pro, which UniFi shows with two Ethernet ports)",
-				c.Model, models.ModelUAL6, models.ModelU6MP)
+			return fmt.Errorf("config: model %q: a Deco is reported as %s (U6-Lite, the default), %s (U6 In-Wall: the second Ethernet port as a port UniFi shows and sets VLANs on; needs lan_port) or %s (U6-Mesh-Pro)",
+				c.Model, models.ModelUAL6, models.ModelU6IW, models.ModelU6MP)
+		}
+		switch {
+		case c.Model == models.ModelU6IW && !slices.Contains(decoEthPorts, c.LANPort):
+			return fmt.Errorf("config: model %s needs lan_port %q or %q (the Ethernet port shown as front port 1; the other is the uplink), not %q", models.ModelU6IW, decoEthPorts[0], decoEthPorts[1], c.LANPort)
+		case c.Model != models.ModelU6IW && c.LANPort != "":
+			return fmt.Errorf("config: lan_port needs model %s", models.ModelU6IW)
 		}
 	case PlatformJio:
 		if !models.JCOW414Models[c.Model] {
 			return fmt.Errorf("config: model %q: platform %s is reported as %s (UAP-AC-Lite) or %s (UAP-IW-HD, with its LAN ports): set \"model\": %q or %q",
 				c.Model, c.Platform, models.ModelU7LT, models.ModelUHDIW, models.ModelU7LT, models.ModelUHDIW)
-		}
-		unlocked, timers := c.portsUnlockedKey(), c.portTimerKeys()
-		if unlocked.set && !c.hasLANPorts() {
-			return fmt.Errorf("config: %s needs model %s (the only model reported with LAN ports)", unlocked.name, models.ModelUHDIW)
-		}
-		if anySet(timers) && !c.hasLANPorts() {
-			return fmt.Errorf("config: %s need model %s (the only model reported with LAN ports)", keyNames(timers), models.ModelUHDIW)
-		}
-		if err := portsConfirmKey.check(c.PortsConfirmS); err != nil {
-			return err
-		}
-		if err := portsLossKey.check(c.PortsLossS); err != nil {
-			return err
-		}
-		seen := map[int]bool{}
-		for _, p := range c.PortsUnlocked {
-			if lan := jioports.LANPorts; !slices.Contains(lan, p) || seen[p] {
-				return fmt.Errorf("config: %s %v: want distinct LAN ports %d-%d (port %d is the uplink and is never changed)",
-					unlocked.name, c.PortsUnlocked, lan[0], lan[len(lan)-1], jioports.UplinkPhys)
-			}
-			seen[p] = true
 		}
 		for _, k := range c.decoOnlyKeys() {
 			if k.set {
@@ -646,8 +696,8 @@ func (c *Config) validate() error {
 	if c.ProxyARPDriver && !c.proxyARP() {
 		return errors.New("config: proxy_arp_driver needs proxy_arp")
 	}
-	if ks := c.portKeys(); anySet(ks) && !c.jio() {
-		return errors.New("config: " + keyNames(ks) + " are for platform " + PlatformJio + " only")
+	if err := c.checkPorts(); err != nil {
+		return err
 	}
 	if c.SSHDPort < 1 || c.SSHDPort > 65535 || c.SSHDPort == 22 && !firmwareBuild {
 		return fmt.Errorf("config: sshd_port %d: want 1-65535 and never 22 (the unit's own dropbear)", c.SSHDPort)

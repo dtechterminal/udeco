@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/dtechterminal/udeco/internal/unit"
 	wlcaps "github.com/dtechterminal/udeco/internal/wl" // planRadio has a local wl
 )
 
@@ -194,13 +195,14 @@ func (a *Applier) plan(ctx context.Context, d Desired) (Plan, error) {
 		p.Foreign = append(p.Foreign, fmt.Sprintf("WDS peer %s in %s, unbridged", port, wds[port]))
 	}
 
-	if len(l.VLANs) > 0 {
+	// the SSIDs' VLAN bridges and the LAN ports' (ports.go)
+	if vlans := a.planVLANs(l.VLANs); len(vlans) > 0 {
 		up, err := a.uplink()
 		if err != nil {
 			return Plan{}, err
 		}
 		ls.Uplink = up
-		for _, vid := range l.VLANs {
+		for _, vid := range vlans {
 			p.Steps = append(p.Steps, a.vlanUpSteps(up, vid)...)
 		}
 	}
@@ -267,7 +269,7 @@ func (a *Applier) plan(ctx context.Context, d Desired) (Plan, error) {
 	p.Steps = append(p.Steps, rst...)
 	p.Foreign = append(p.Foreign, rforeign...)
 	for _, vid := range ls.VBridges {
-		if !containsInt(l.VLANs, vid) {
+		if !containsInt(l.VLANs, vid) && !a.portVLANs[vid] {
 			p.Steps = append(p.Steps, a.vlanDownSteps(vid)...)
 		}
 	}
@@ -334,7 +336,7 @@ func (a *Applier) vlanUpSteps(uplink string, vid int) []Step {
 	// The uplink moved (SetUplink): the old port's VLAN device leaves the
 	// bridge, or br-v<vid> would bridge the two wired ports on this VLAN.
 	for _, p := range a.bridgePorts(br) {
-		if p != dev && strings.HasPrefix(p, "eth") && strings.HasSuffix(p, "."+itoa(vid)) {
+		if p != dev && strings.HasPrefix(p, "eth") && strings.HasSuffix(p, "."+itoa(vid)) && !a.isPortVLANDev(p) {
 			st = append(st, Step{Kind: StepBridgeDel, Desc: "detach " + p + " (no longer the uplink)", Port: p},
 				cmdStep("delete VLAN device "+p, "ip", "link", "del", p))
 		}
@@ -375,13 +377,21 @@ func (a *Applier) snoopSteps(br string, created bool) []Step {
 }
 
 // vlanDownSteps removes a br-v<vid> bridge the agent no longer needs, with
-// its <port>.<vid> VLAN device.
+// its <port>.<vid> VLAN devices. A LAN port's own netdev in it (a native
+// VLAN, ports.go) goes back to br-lan first: deleting the bridge would
+// leave the port in none.
 func (a *Applier) vlanDownSteps(vid int) []Step {
 	br := vlanBridge(vid)
-	st := []Step{
-		cmdStep("bring "+br+" down", "ip", "link", "set", br, "down"),
-		cmdStep("delete bridge "+br, "brctl", "delbr", br),
+	var st []Step
+	for _, p := range a.bridgePorts(br) {
+		if strings.HasPrefix(p, "eth") && !strings.Contains(p, ".") {
+			st = append(st, Step{Kind: StepBridgeDel, Desc: "detach " + p + " from " + br + " (being removed)", Port: p},
+				Step{Kind: StepBridgeAdd, Desc: "attach " + p + " (back on the LAN)", Bridge: unit.LANBridge, Port: p})
+		}
 	}
+	st = append(st,
+		cmdStep("bring "+br+" down", "ip", "link", "set", br, "down"),
+		cmdStep("delete bridge "+br, "brctl", "delbr", br))
 	for _, p := range a.bridgePorts(br) {
 		if strings.HasSuffix(p, "."+itoa(vid)) {
 			st = append(st, cmdStep("delete VLAN device "+p, "ip", "link", "del", p))

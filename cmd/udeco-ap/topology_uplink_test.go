@@ -177,3 +177,37 @@ func TestUplinkFieldsU6MPNumPort(t *testing.T) {
 		}
 	}
 }
+
+// As a U6 In-Wall the Deco reports five ports: lan_port as front port 1
+// with its link and wired clients, 2-4 absent, the uplink as rear port 5.
+func TestDecoU6IWPortFields(t *testing.T) {
+	ports := map[string]apstate.Port{
+		"eth0": {Name: "eth0", Up: true, Speed: 100, FullDuplex: true, BridgePort: 1, RxBytes: 7},
+		"eth1": {Name: "eth1", Up: true, Speed: 1000, FullDuplex: true, BridgePort: 2},
+	}
+	s := &apstate.Snapshot{MAC: "b0:a7:b9:59:26:fc", IP: "192.168.0.232", Ports: []apstate.Port{ports["eth0"], ports["eth1"]}}
+	a := &agent{topo: newTopology(), cfg: &Config{Model: models.ModelU6IW, LANPort: "eth0", PortsUnlocked: []int{1}}}
+	a.topo.uplink = "eth1"
+	f := map[string]any{}
+	a.uplinkFields(f, s, ports, "")
+	a.portFields(f, s)
+	rows, _ := f["port_table"].([]map[string]any)
+	if len(rows) != 5 {
+		t.Fatalf("port_table %v", f["port_table"])
+	}
+	if rows[0]["ifname"] != "eth0" || rows[0]["up"] != true || rows[0]["speed"] != 100 || rows[0]["rx_bytes"] != int64(7) || rows[0]["attr_no_edit"] != false {
+		t.Errorf("port 1 %v", rows[0])
+	}
+	if rows[4]["ifname"] != "eth1" || rows[4]["is_uplink"] != true || rows[4]["speed"] != 1000 || rows[4]["attr_no_edit"] != true {
+		t.Errorf("port 5 %v", rows[4])
+	}
+	for _, r := range rows[1:4] {
+		if r["up"] != false || r["attr_no_edit"] != true {
+			t.Errorf("absent port %v", r)
+		}
+	}
+	it, _ := f["if_table"].([]map[string]any)
+	if len(it) != 1 || it[0]["num_port"] != 5 || f["has_eth1"] != false {
+		t.Errorf("if_table %v has_eth1 %v", f["if_table"], f["has_eth1"])
+	}
+}

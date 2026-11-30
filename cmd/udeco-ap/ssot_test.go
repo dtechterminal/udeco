@@ -131,12 +131,12 @@ func TestDesiredFromCarriesEveryField(t *testing.T) {
 func TestConfigModelErrorTexts(t *testing.T) {
 	base := `"inform_url":"http://192.168.0.1:8080/inform","console_ip":"192.168.0.1"`
 	for js, want := range map[string]string{
-		`{` + base + `,"model":"U7PG2"}`: `config: model "U7PG2": a Deco is reported as UAL6 (U6-Lite, the default) or U6MP (U6-Mesh-Pro, which UniFi shows with two Ethernet ports)`,
+		`{` + base + `,"model":"U7PG2"}`: `config: model "U7PG2": a Deco is reported as UAL6 (U6-Lite, the default), U6IW (U6 In-Wall: the second Ethernet port as a port UniFi shows and sets VLANs on; needs lan_port) or U6MP (U6-Mesh-Pro)`,
 		`{` + base + `,"platform":"jio-mtk"}`: `config: model "UAL6": platform jio-mtk is reported as U7LT (UAP-AC-Lite) or UHDIW (UAP-IW-HD, with its LAN ports): ` +
 			`set "model": "U7LT" or "UHDIW"`,
-		`{` + base + `,"platform":"jio-mtk","model":"U7LT","ports_unlocked":[1]}`: `config: ports_unlocked needs model UHDIW (the only model reported with LAN ports)`,
-		`{` + base + `,"platform":"jio-mtk","model":"u7lt","ports_confirm_s":90}`: `config: ports_confirm_s and ports_loss_s need model UHDIW (the only model reported with LAN ports)`,
-		`{` + base + `,"platform":"jio-mtk","model":"U7LT","ports_loss_s":300}`:   `config: ports_confirm_s and ports_loss_s need model UHDIW (the only model reported with LAN ports)`,
+		`{` + base + `,"platform":"jio-mtk","model":"U7LT","ports_unlocked":[1]}`: `config: ports_unlocked needs a model with LAN ports (UHDIW on platform jio-mtk, U6IW on a Deco)`,
+		`{` + base + `,"platform":"jio-mtk","model":"u7lt","ports_confirm_s":90}`: `config: ports_confirm_s and ports_loss_s need a model with LAN ports (UHDIW on platform jio-mtk, U6IW on a Deco)`,
+		`{` + base + `,"platform":"jio-mtk","model":"U7LT","ports_loss_s":300}`:   `config: ports_confirm_s and ports_loss_s need a model with LAN ports (UHDIW on platform jio-mtk, U6IW on a Deco)`,
 	} {
 		if _, err := parseConfig([]byte(js)); err == nil || err.Error() != want {
 			t.Errorf("%s:\n got  %v\n want %s", js, err, want)
@@ -155,7 +155,8 @@ func TestConfigModelErrorTexts(t *testing.T) {
 }
 
 // LAN ports are reported for the configured model exactly when it has a
-// rear uplink jack: on platform jio-mtk, the UAP-IW-HD.
+// rear uplink jack and the platform takes it: on platform jio-mtk the
+// UAP-IW-HD, on a Deco the U6 In-Wall.
 func TestHasLANPorts(t *testing.T) {
 	for code := range models.JCOW414Models {
 		a := &agent{cfg: &Config{Platform: PlatformJio, Model: code}}
@@ -166,9 +167,15 @@ func TestHasLANPorts(t *testing.T) {
 	if a := (&agent{cfg: &Config{Model: models.DecoAgentModel}}); a.portsOn() {
 		t.Error("a Deco reports LAN ports")
 	}
-	// a Deco never does, whatever its model says
+	// a Deco only as the U6 In-Wall, not as the JCOW414's model
 	if a := (&agent{cfg: &Config{Model: models.ModelUHDIW}}); a.portsOn() {
-		t.Error("portsOn off platform jio-mtk")
+		t.Error("a Deco reports LAN ports as UHDIW")
+	}
+	if a := (&agent{cfg: &Config{Model: models.ModelU6IW, LANPort: "eth0"}}); !a.portsOn() {
+		t.Error("a Deco as U6IW reports no LAN ports")
+	}
+	if a := (&agent{cfg: &Config{Platform: PlatformJio, Model: models.ModelU6IW}}); a.portsOn() {
+		t.Error("jio-mtk reports LAN ports as U6IW")
 	}
 }
 

@@ -566,6 +566,25 @@ Review fixes to the rescue SSH, the boot watchdog and the event log:
   agent holds no lease, so the agent's client removes it at its first bind
   when the new lease is another address, also when the file appears while
   the client runs without a lease.
+- **The Deco's second Ethernet port as a UniFi port, with port VLANs.**
+  The Network app draws an AP's ports only for the in-wall models (the
+  U6-Mesh-Pro's two are not drawn, and its 5 GHz shows as 4x4). With
+  `"model": "U6IW"` and `"lan_port": "eth0"` (or `eth1`: the jack the
+  uplink is not in) a Deco reports as a U6 In-Wall: that port is front
+  port 1 with its link, speed, counters and wired clients, ports 2-4 are
+  absent and the uplink is the rear port 5. With `"ports_unlocked": [1]`
+  and Enable Port VLAN on, the controller's port profile applies to it as
+  on the Garage AP (internal/jioports, now driven by a port layout; the
+  Deco's bridging is internal/bcmwifi ports.go): a native VLAN moves the
+  port into br-v<vid> beside the uplink's <uplink>.<vid>, a tagged VLAN
+  adds <port>.<vid>, disabled takes it out of every bridge, and each change
+  is reverted unless an inform reaches the controller within
+  `ports_confirm_s`. The uplink is never changed, nor a port while the
+  agent tracks it as the uplink. The Wi-Fi plan keeps the ports' VLAN
+  bridges and puts a port back in br-lan before it deletes one (an apply,
+  the hand-back). The radios match the Deco as well as the U6-Lite does
+  (2x2, 20/25 dBm). The X20 has no 160 MHz: its driver refuses `bw_cap`
+  0xf and every 160 MHz chanspec (checked on Bedroom).
 - **No standing "upgrade available" in the Network app.** On udeco
   firmware the controller's upgrade command for Ubiquiti's image (the UI
   button, or auto-upgrade every night) was refused, and the reported

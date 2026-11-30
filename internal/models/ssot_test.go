@@ -19,8 +19,8 @@ func TestAgentModelCodes(t *testing.T) {
 	for code := range JCOW414Models {
 		agent[code] = true
 	}
-	if len(agent) != 4 || !agent[ModelUAL6] || !agent[ModelU6MP] || !agent[ModelU7LT] || !agent[ModelUHDIW] || !DecoAgentModels[DecoAgentModel] {
-		t.Errorf("agent models %v, want %s, %s, %s and %s", agent, ModelUAL6, ModelU6MP, ModelU7LT, ModelUHDIW)
+	if len(agent) != 5 || !agent[ModelUAL6] || !agent[ModelU6MP] || !agent[ModelU6IW] || !agent[ModelU7LT] || !agent[ModelUHDIW] || !DecoAgentModels[DecoAgentModel] {
+		t.Errorf("agent models %v, want %s, %s, %s, %s and %s", agent, ModelUAL6, ModelU6MP, ModelU6IW, ModelU7LT, ModelUHDIW)
 	}
 	for _, m := range All() {
 		if _, ok := DecoAgentProfile(m, nil); ok != agent[m.Code] {

@@ -165,7 +165,8 @@ func nonAXIEEEModes(band string) int64 { return inform.U7PG2.Radios[band].IEEEMo
 // The model codes cmd/udeco-ap reports (catalog.json has their entries).
 const (
 	ModelUAL6  = "UAL6"  // U6-Lite: what a Deco X20 is reported as
-	ModelU6MP  = "U6MP"  // U6-Mesh-Pro: a Deco X20 shown with its two Ethernet ports
+	ModelU6MP  = "U6MP"  // U6-Mesh-Pro: two ports, which UniFi does not draw for it
+	ModelU6IW  = "U6IW"  // U6 In-Wall: a Deco X20 with its second port as front port 1
 	ModelU7LT  = "U7LT"  // UAP-AC-Lite: a JCOW414 without its LAN ports
 	ModelUHDIW = "UHDIW" // UAP-IW-HD: a JCOW414 with its LAN ports
 	// DecoAgentModel is the model a Deco is reported as by default: its
@@ -372,12 +373,15 @@ var jcow414MaxTx = map[string]int{"ng": 20, "na": 23}
 func JCOW414MaxTx(band string) int { return jcow414MaxTx[band] }
 
 // DecoAgentModels are the models a Deco may be reported as ("model" in
-// its config). UniFi draws a device's Ethernet ports from its model
-// (uidb numberOfPorts): the U6-Lite has one, so the Deco's second port
-// shows only as a U6-Mesh-Pro, the one 802.11ax, 2x2, two-port UAP
-// without switch features (no per-port VLAN). The controller takes the
-// model at adoption only (cmd/udeco-ap adoptmodel.go).
-var DecoAgentModels = map[string]bool{ModelUAL6: true, ModelU6MP: true}
+// its config). The Network app draws an AP's ports only for a model whose
+// device table defines switch ports (uidb "ports", the in-wall APs): the
+// U6-Lite has one port and the U6-Mesh-Pro's two are not drawn (Network
+// 11.1.61: the controller keeps only their media and caps). As a U6
+// In-Wall (802.11ax, 2x2 on both bands, the U6-Lite's power) the Deco's
+// second port is front port 1, with the controller's port VLANs
+// (cmd/udeco-ap ports.go, internal/jioports Deco). The controller takes
+// the model at adoption only (cmd/udeco-ap adoptmodel.go).
+var DecoAgentModels = map[string]bool{ModelUAL6: true, ModelU6MP: true, ModelU6IW: true}
 
 // decoMaxTx is the Deco X20's transmit power claimed (dBm) on band: the
 // U6-Lite's catalogue maximum, what the hardware is known to do, whichever

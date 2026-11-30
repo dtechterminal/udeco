@@ -179,6 +179,8 @@ type RowsInput struct {
 	MACs map[int][]map[string]any
 	// Locked reports whether the controller may not change a unit port.
 	Locked func(phys int) bool
+	// Layout is the unit's ports (nil: the JCOW414's).
+	Layout *Layout
 }
 
 // Rows is the inform's port_table for the UHDIW numbering: front ports 1-3
@@ -189,22 +191,26 @@ type RowsInput struct {
 // (PORT_NOT_EDITABLE) and writes no switch.port lines for them, so the
 // panel cannot promise a setting the agent will not apply.
 func Rows(in RowsInput) []map[string]any {
+	l := in.Layout
+	if l == nil {
+		l = JCOW414
+	}
 	locked := in.Locked
 	if locked == nil {
-		locked = func(p int) bool { return p == UplinkPhys }
+		locked = func(p int) bool { return p == l.UplinkPhys }
 	}
 	var rows []map[string]any
-	for idx := 1; idx <= NumPorts; idx++ {
-		phys := Phys(idx)
+	for idx := 1; idx <= l.NumPorts; idx++ {
+		phys := l.Phys(idx)
 		name := "Port " + strconv.Itoa(idx)
-		if idx == UplinkIdx {
+		if idx == l.UplinkIdx {
 			name = "PoE In + Data"
 		}
 		row := map[string]any{
 			"port_idx": idx, "name": name, "media": "GE",
 			"poe_caps": 0, "port_poe": false, "speed_caps": 1048623, // 10/100/1000, autoneg
 			"enable": true, "autoneg": true, "op_mode": "switch",
-			"up": false, "speed": 0, "full_duplex": false, "is_uplink": idx == UplinkIdx,
+			"up": false, "speed": 0, "full_duplex": false, "is_uplink": idx == l.UplinkIdx,
 			"rx_bytes": int64(0), "tx_bytes": int64(0), "rx_packets": int64(0), "tx_packets": int64(0),
 			"rx_errors": int64(0), "tx_errors": int64(0), "rx_dropped": int64(0), "tx_dropped": int64(0),
 			"rx_multicast": int64(0),
@@ -214,7 +220,7 @@ func Rows(in RowsInput) []map[string]any {
 			rows = append(rows, row)
 			continue
 		}
-		row["ifname"] = Parent(phys)
+		row["ifname"] = l.Parent(phys)
 		if l := in.Links[phys]; l.Up {
 			row["up"], row["speed"], row["full_duplex"] = true, l.Speed, l.FullDuplex
 		}
@@ -223,7 +229,7 @@ func Rows(in RowsInput) []map[string]any {
 			row["rx_errors"], row["tx_errors"], row["rx_dropped"], row["tx_dropped"] = s.RxErrors, s.TxErrors, s.RxDropped, s.TxDropped
 			row["rx_multicast"] = s.RxMulticast
 		}
-		if idx != UplinkIdx {
+		if idx != l.UplinkIdx {
 			macs := in.MACs[phys]
 			if macs == nil {
 				macs = []map[string]any{}

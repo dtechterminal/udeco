@@ -180,6 +180,10 @@ type Applier struct {
 	// RunDir/fc-off); fcNote: the last fc status problem logged (fcache.go)
 	fcOff  bool
 	fcNote string
+	// portVLANs: the VLAN bridges the LAN ports use (SetPortVLANs);
+	// portParents: the LAN ports' netdevs (SetPortParents; ports.go)
+	portVLANs   map[int]bool
+	portParents map[string]bool
 	// twtSeen: band -> the TWT line Tick logged last (twt.go)
 	twtSeen map[string]string
 	// txCeil: radio+chanspec -> tx power ceiling (dBm), txRep: band -> the
