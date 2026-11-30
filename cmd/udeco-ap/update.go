@@ -28,11 +28,10 @@ package main
 //   - the controller's upgrade command (device.Session.OnUpgrade): a URL
 //     that names a udeco bundle by its canonical name, on GitHub or a LAN
 //     address, is fetched and installed the same way; anything else (the
-//     UI's normal upgrade sends Ubiquiti's UAL6 image) is never
-//     downloaded at all: on udeco firmware it is refused, logged, and the
-//     running version stays what the inform reports (firmware-design.md
-//     section 8 has the hypothesis that this stops the controller's
-//     prompt); on stock firmware it gets the faked upgrade as before;
+//     UI's normal upgrade sends Ubiquiti's image) is never downloaded at
+//     all: it gets the session's faked upgrade (the offered version is
+//     reported from then on, so the controller stops offering it;
+//     firmware-design.md section 8);
 //   - nothing runs while the unit is not adopted, no reply under the
 //     device key came in the last 10 min (the controller is absent), the
 //     boot is not complete (/tmp/done_boot), a rescue SSH session is

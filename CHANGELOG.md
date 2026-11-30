@@ -566,6 +566,14 @@ Review fixes to the rescue SSH, the boot watchdog and the event log:
   agent holds no lease, so the agent's client removes it at its first bind
   when the new lease is another address, also when the file appears while
   the client runs without a lease.
+- **No standing "upgrade available" in the Network app.** On udeco
+  firmware the controller's upgrade command for Ubiquiti's image (the UI
+  button, or auto-upgrade every night) was refused, and the reported
+  version stayed below the controller's firmware feed, so the prompt
+  never went. It now gets the faked upgrade the stock deployment always
+  had: nothing is downloaded, the offered version is reported from then
+  on, a reboot is faked. A udeco bundle's URL is fetched and verified as
+  before.
 - **The controller sees the Deco's second Ethernet port.** The inform
   carried one wired port, so UniFi never showed the second RJ45 or what
   is plugged into it. It now sends a port table of both ports, as a

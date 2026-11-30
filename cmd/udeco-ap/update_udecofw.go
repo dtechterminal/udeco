@@ -28,10 +28,15 @@ import (
 // updateKind is the bundle this build takes.
 const updateKind = fwbundle.KindFirmware
 
-// updateRefuseOthers: an upgrade command for anything but a udeco bundle
-// (the UI's normal upgrade: Ubiquiti's UAL6 image) is refused and the
-// running version stays the one reported (firmware-design.md section 8).
-const updateRefuseOthers = true
+// updateRefuseOthers: false, as on stock firmware: an upgrade command for
+// anything but a udeco bundle (the UI's normal upgrade, the controller's
+// nightly auto-upgrade: Ubiquiti's image for the reported model) gets the
+// faked upgrade (session.go): nothing is downloaded, the offered version
+// is reported from then on and a reboot is faked. Refusing it kept the
+// reported version below the controller's firmware feed, so the Network
+// app offered the upgrade for good and auto-upgrade sent it every night
+// (Network 11.1.61, rc.7 as U6MP: firmware-design.md section 8).
+const updateRefuseOthers = false
 
 // buildInfoFile is the image's build record (tools/deco-fw/build.sh).
 const buildInfoFile = "/etc/udeco/build"
