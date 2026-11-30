@@ -566,6 +566,13 @@ Review fixes to the rescue SSH, the boot watchdog and the event log:
   agent holds no lease, so the agent's client removes it at its first bind
   when the new lease is another address, also when the file appears while
   the client runs without a lease.
+- **A bound lease stays on br-lan.** netifd flushes br-lan's addresses and
+  routes each time it sets up `lan` again without making br-lan anew; at
+  boot TP-Link's switch to RE mode does that three times in the 30 s after
+  the first lease (rc.4 on Bedroom, 2026-12-01: leased at 44 s, flushed,
+  then link-local only, with the client waiting for T1 12 h later). The
+  client now checks every 10 s while bound and puts its address and
+  default route back.
 - **A new lease in the old one's subnet stays on br-lan.** The Deco's
   kernel has `promote_secondaries=0`: deleting an address takes every
   later address in its network with its mask. The client's bind adds the

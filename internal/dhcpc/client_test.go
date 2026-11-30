@@ -524,6 +524,36 @@ func TestNewLeaseInSubnetSurvivesOldDelete(t *testing.T) {
 	link.mu.Unlock()
 }
 
+// netifd setting up lan again flushes br-lan's addresses and routes
+// without making br-lan anew (a Deco at boot, rc.4 on Bedroom): the
+// bound client puts its address and default route back within
+// KeepEvery, not at T1 hours later; with the address on, it adds
+// nothing.
+func TestBoundAddressFlushedPutBack(t *testing.T) {
+	srv := newFakeServer() // a long lease: T1 is far off
+	h := start(t, srv, func(o *Options) { o.KeepEvery = 50 * time.Millisecond })
+	h.until(2*time.Second, "the lease", func() bool { return h.has("192.168.0.23/24") })
+	time.Sleep(200 * time.Millisecond) // a few keeps with the address on
+	if strings.Contains(h.logs.String(), "had gone") {
+		t.Fatalf("put back while on:\n%s", h.logs)
+	}
+	h.link.mu.Lock()
+	h.link.addrs, h.link.route = nil, "" // netifd's flush, not the client's delete
+	h.link.mu.Unlock()
+	h.until(2*time.Second, "the address put back", func() bool { return h.has("192.168.0.23/24") })
+	h.until(time.Second, "the default route put back", func() bool {
+		h.link.mu.Lock()
+		defer h.link.mu.Unlock()
+		return h.link.route != ""
+	})
+	if !strings.Contains(h.logs.String(), "192.168.0.23/24 had gone from the interface: put back") {
+		t.Errorf("no put back logged:\n%s", h.logs)
+	}
+	if n := len(srv.sentMsgs()); n > 2 {
+		t.Errorf("%d DHCP messages: a put back needs none", n)
+	}
+}
+
 // A lease file an earlier run left whose address is no longer on the
 // interface (br-lan rebuilt by netifd, the agent restarted after the
 // address went): the server acks the same address, and bind puts it back.

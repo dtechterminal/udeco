@@ -80,6 +80,9 @@ const (
 	DefaultRetry         = 4 * time.Second
 	DefaultMaxRetry      = 32 * time.Second
 	DefaultMinRenew      = 60 * time.Second // RFC 2131 §4.4.5
+	// DefaultKeepEvery: how often a bound client checks that its address
+	// is still on the interface (keep).
+	DefaultKeepEvery = 10 * time.Second
 	// VendorClassUniFi is option 60 as UniFi devices send it.
 	VendorClassUniFi = "ubnt"
 )
@@ -109,9 +112,12 @@ type Options struct {
 	// MinRenew: the shortest wait between renew or rebind requests (0:
 	// the defaults above; tests shorten them).
 	Retry, MaxRetry, MinRenew time.Duration
-	Now                       func() time.Time // nil: time.Now
-	Logf                      func(string, ...any)
-	XID                       func() uint32 // nil: random
+	// KeepEvery: how often a bound lease's address is put back when it
+	// has gone (0: DefaultKeepEvery).
+	KeepEvery time.Duration
+	Now       func() time.Time // nil: time.Now
+	Logf      func(string, ...any)
+	XID       func() uint32 // nil: random
 }
 
 // Lease is a bound lease.
@@ -489,8 +495,19 @@ func (c *Client) leaseFrom(m *Message, sent time.Time) (*Lease, string) {
 // renewed lease, or nil when the lease is gone (NAK, expiry, a forbidden
 // address).
 func (c *Client) maintain(ctx context.Context, l *Lease) (*Lease, error) {
-	if !c.sleep(ctx, l.Obtained.Add(l.T1).Sub(c.now())) {
-		return nil, ctx.Err()
+	for {
+		left := l.Obtained.Add(l.T1).Sub(c.now())
+		if left <= 0 {
+			break
+		}
+		d := min(left, c.keepEvery())
+		if !c.sleep(ctx, d) {
+			return nil, ctx.Err()
+		}
+		if d == left {
+			break // T1: the renew puts the address back (bind)
+		}
+		c.keep(ctx, l)
 	}
 	xid := c.o.XID()
 	for _, ph := range []struct {
@@ -535,6 +552,38 @@ func (c *Client) maintain(ctx context.Context, l *Lease) (*Lease, error) {
 	}
 	c.o.Logf("dhcpc: %s: the lease on %s expired (no renew or rebind answered)", c.o.Dev, l.IP)
 	return nil, nil
+}
+
+func (c *Client) keepEvery() time.Duration {
+	if c.o.KeepEvery > 0 {
+		return c.o.KeepEvery
+	}
+	return DefaultKeepEvery
+}
+
+// keep puts a bound lease's address back when it has gone from the
+// interface between renews, with the default route (asked for) that went
+// with it. netifd flushes br-lan's addresses each time it sets up lan
+// again without making br-lan anew (seen on a Deco at boot, as TP-Link's
+// daemons switch to RE mode: three setups in 30 s after the bind), and
+// nothing else would put the lease back before T1, hours away: the unit
+// sat on its link-local address with a lease it thought it held. "File
+// exists" is the usual answer and is quiet.
+func (c *Client) keep(ctx context.Context, l *Lease) {
+	err := c.o.Link.AddAddr(ctx, l.CIDR())
+	switch {
+	case addrExists(err):
+		return
+	case err != nil:
+		c.o.Logf("dhcpc: %s: putting back %s: %v", c.o.Dev, l.CIDR(), err)
+		return
+	}
+	c.o.Logf("dhcpc: %s: %s had gone from the interface: put back (lease from %s)", c.o.Dev, l.CIDR(), l.Server)
+	if c.o.DefaultRoute && l.Router != nil {
+		if err := c.o.Link.EnsureDefault(ctx, l.Router.String()); err != nil {
+			c.o.Logf("dhcpc: %s: default route via %s: %v", c.o.Dev, l.Router, err)
+		}
+	}
 }
 
 // bind puts l's address on the interface (before the one it replaces
