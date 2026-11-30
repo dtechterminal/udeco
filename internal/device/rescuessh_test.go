@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"io"
+	mrand "math/rand/v2"
 	"net"
 	"path/filepath"
 	"strings"
@@ -235,14 +236,16 @@ func TestRescueSSHIdle(t *testing.T) {
 }
 
 // Connections that never log in cannot fill the server: with every slot
-// taken, the oldest one not logged in is closed for the new one, so the
-// owner's key still gets in. Logged-in sessions are never closed for a
-// new connection: with every slot logged in, a new one is refused.
+// taken, one not logged in is closed for the new one (the draw fixed to
+// the first: the oldest), so the owner's key still gets in. Logged-in
+// sessions are never closed for a new connection: with every slot logged
+// in, a new one is refused.
 func TestRescueSSHPreLoginEvicted(t *testing.T) {
 	owner := rescueKey(t)
 	lb := &logBufT{}
 	r := &RescueSSH{Listen: "127.0.0.1:0", HostKey: filepath.Join(t.TempDir(), "k.pem"), Logf: lb.logf,
-		Site: SiteOptions{Shell: "/bin/sh", Home: t.TempDir(), MaxConns: 2, AuthTimeout: 30 * time.Second}}
+		Site:  SiteOptions{Shell: "/bin/sh", Home: t.TempDir(), MaxConns: 2, AuthTimeout: 30 * time.Second},
+		randN: func(int) int { return 0 }}
 	r.SetKeys([]ssh.PublicKey{owner.PublicKey()})
 	if err := r.Start(); err != nil {
 		t.Fatal(err)
@@ -310,6 +313,259 @@ func TestRescueSSHPreLoginEvicted(t *testing.T) {
 	}
 	if r.Addr() == nil {
 		t.Error("EndSessions closed the listener")
+	}
+}
+
+// With every slot taken, the connection a new one replaces comes from the
+// source holding the most not logged in, the new one counted; sources
+// holding as many are drawn, and a draw that falls on the new one's source
+// with nothing else of its own refuses it. Logged-in connections are never
+// drawn.
+func TestRescueSSHEvictChoice(t *testing.T) {
+	type conn struct{ net.Conn }
+	full := func(draw int, held ...string) (*RescueSSH, map[net.Conn]string) {
+		r := &RescueSSH{Site: SiteOptions{MaxConns: len(held)}, randN: func(n int) int { return draw % n }}
+		r.init()
+		r.ln = &srcListener{}
+		src := map[net.Conn]string{}
+		for _, h := range held {
+			c := &conn{}
+			if reason, old, _ := r.admit(h, c); reason != "" || old != nil {
+				t.Fatalf("filling: %q %v", reason, old)
+			}
+			src[c] = h
+		}
+		return r, src
+	}
+	for _, tc := range []struct {
+		held []string
+		from string
+		draw int
+		want string // the evicted one's source; "": refused
+	}{
+		{[]string{"a", "a", "b"}, "c", 0, "a"},            // a holds the most
+		{[]string{"a", "a", "b"}, "c", 1, "a"},            // a's other one
+		{[]string{"b", "a", "a"}, "b", 0, "a"},            // a 2, b 1+1: a drawn of the two
+		{[]string{"b", "a", "a"}, "b", 1, "b"},            // b's own one
+		{[]string{"a", "b", "c"}, "a", 2, "a"},            // a 1+1 outnumbers b and c
+		{[]string{"a", "b", "o"}, "c", 1, "b"},            // all hold one: drawn among a, b, c, o
+		{[]string{"a", "b", "o"}, "c", 2, ""},             // drawn c: refused
+		{[]string{"a", "b", "o"}, "c", 3, "o"},            // drawn o
+		{[]string{"a", "a", "a", "o"}, "fe80::1", 7, "a"}, // never the lone o while a holds more
+	} {
+		r, src := full(tc.draw, tc.held...)
+		reason, old, _ := r.admit(tc.from, &conn{})
+		got := src[old]
+		if tc.want == "" && (reason == "" || old != nil) || tc.want != "" && (reason != "" || got != tc.want) {
+			t.Errorf("%v + %s, draw %d: %q evicted %q, want %q", tc.held, tc.from, tc.draw, reason, got, tc.want)
+		}
+		if old != nil && (!r.dropped[old] || r.pending[old] != (pendingConn{})) {
+			t.Errorf("%v + %s: the evicted one not dropped", tc.held, tc.from)
+		}
+	}
+	// a logged-in connection is never drawn: none not logged in, refused
+	r, src := full(0, "a", "b")
+	for c, h := range src {
+		r.loggedIn(h, c)
+	}
+	if reason, old, _ := r.admit("c", &conn{}); reason != "too many connections" || old != nil {
+		t.Errorf("all logged in: %q %v", reason, old)
+	}
+}
+
+// srcListener gives each connection it accepts the source its dialer named
+// (dialFrom), so that a loopback test sees several hosts.
+type srcListener struct {
+	net.Listener
+	mu  sync.Mutex
+	got *sync.Cond
+	src map[string]net.Addr // the dialer's own address: the source it stands for
+}
+
+func newSrcListener(ln net.Listener) *srcListener {
+	l := &srcListener{Listener: ln, src: map[string]net.Addr{}}
+	l.got = sync.NewCond(&l.mu)
+	return l
+}
+
+func (l *srcListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	k := c.RemoteAddr().String()
+	for l.src[k] == nil {
+		l.got.Wait()
+	}
+	a := l.src[k]
+	delete(l.src, k)
+	return &srcConn{Conn: c, src: a}, nil
+}
+
+// dialFrom connects as if from host (an IP, with %zone if link-local).
+func (l *srcListener) dialFrom(host string) (net.Conn, error) {
+	c, err := net.Dial("tcp", l.Addr().String())
+	if err != nil {
+		return nil, err
+	}
+	ip, zone, _ := strings.Cut(host, "%")
+	l.mu.Lock()
+	l.src[c.LocalAddr().String()] = &net.TCPAddr{IP: net.ParseIP(ip), Zone: zone, Port: c.LocalAddr().(*net.TCPAddr).Port}
+	l.got.Broadcast()
+	l.mu.Unlock()
+	return c, nil
+}
+
+type srcConn struct {
+	net.Conn
+	src net.Addr
+}
+
+func (c *srcConn) RemoteAddr() net.Addr { return c.src }
+
+// A host that reconnects each dropped connection at once, from its IPv4
+// and its link-local address, while the owner's key login is in progress:
+// it evicts its own connections, never the owner's handshake. The owner's
+// client holds its login until the host was let in many times over
+// (oldest-first eviction closed the owner's within four).
+func TestRescueSSHEvictionReconnectLoop(t *testing.T) {
+	const (
+		ownerSrc = "192.0.2.1"
+		v4Src    = "192.0.2.7"
+		llSrc    = "fe80::7%br-lan"
+	)
+	for _, tc := range []struct {
+		name   string
+		v4, ll int // the attacker's connections from each of its addresses
+	}{{"3+1", 3, 1}, {"2+2", 2, 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			owner := rescueKey(t)
+			lb := &logBufT{}
+			var sl *srcListener
+			r := &RescueSSH{Listen: "127.0.0.1:0", HostKey: filepath.Join(t.TempDir(), "k.pem"), Logf: lb.logf,
+				Site: SiteOptions{Shell: "/bin/sh", Home: t.TempDir(), MaxConns: 4, AuthTimeout: 30 * time.Second},
+				listen: func(network, addr string) (net.Listener, error) {
+					ln, err := net.Listen(network, addr)
+					if err != nil {
+						return nil, err
+					}
+					sl = newSrcListener(ln)
+					return sl, nil
+				},
+				randN: mrand.New(mrand.NewPCG(1, 2)).IntN, // admit's goroutine alone draws
+			}
+			r.SetKeys([]ssh.PublicKey{owner.PublicKey()})
+			if err := r.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+
+			var (
+				admitted atomic.Int64
+				tick     = make(chan struct{}, 1)
+				mu       sync.Mutex
+				stop     bool
+				conns    = map[net.Conn]bool{}
+				wg       sync.WaitGroup
+				first    sync.WaitGroup
+			)
+			attack := func(src string) {
+				defer wg.Done()
+				firstDone := false
+				for {
+					c, err := sl.dialFrom(src)
+					if err != nil {
+						return
+					}
+					mu.Lock()
+					if stop {
+						mu.Unlock()
+						c.Close()
+						return
+					}
+					conns[c] = true
+					mu.Unlock()
+					// the server's version line: let in; nothing: refused
+					if n, _ := c.Read(make([]byte, 1)); n > 0 {
+						if !firstDone {
+							firstDone = true
+							first.Done()
+						}
+						admitted.Add(1)
+						select {
+						case tick <- struct{}{}:
+						default:
+						}
+						io.Copy(io.Discard, c) // until it is closed for another
+					}
+					c.Close()
+					mu.Lock()
+					delete(conns, c)
+					mu.Unlock()
+				}
+			}
+			for i := range tc.v4 + tc.ll {
+				src := v4Src
+				if i >= tc.v4 {
+					src = llSrc
+				}
+				wg.Add(1)
+				first.Add(1)
+				go attack(src)
+			}
+			defer func() {
+				mu.Lock()
+				stop = true
+				for c := range conns {
+					c.Close()
+				}
+				mu.Unlock()
+				wg.Wait()
+			}()
+			first.Wait() // every slot taken
+			if n := r.Open(); n != 4 {
+				t.Fatalf("Open %d, want the attacker's 4", n)
+			}
+
+			oc, err := sl.dialFrom(ownerSrc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer oc.Close()
+			cfg := &ssh.ClientConfig{User: "root", Auth: []ssh.AuthMethod{ssh.PublicKeys(owner)},
+				HostKeyCallback: func(string, net.Addr, ssh.PublicKey) error {
+					// the owner is let in, its login under way: hold it while
+					// the attacker reconnects
+					want := admitted.Load() + 20
+					timeout := time.After(10 * time.Second)
+					for admitted.Load() < want {
+						select {
+						case <-tick:
+						case <-timeout:
+							return fmt.Errorf("the attacker was let in %d times, want %d", admitted.Load(), want)
+						}
+					}
+					return nil
+				}}
+			sc, chans, reqs, err := ssh.NewClientConn(oc, "rescue", cfg)
+			if err != nil {
+				t.Fatalf("the owner's login: %v\n%s", err, lb.text())
+			}
+			c := ssh.NewClient(sc, chans, reqs)
+			defer c.Close()
+			s, err := c.NewSession()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out, err := s.CombinedOutput("echo in"); err != nil || strings.TrimSpace(string(out)) != "in" {
+				t.Errorf("command: %q %v", out, err)
+			}
+			if l := lb.text(); strings.Contains(l, "a connection from "+ownerSrc) || !strings.Contains(l, "every slot taken") {
+				t.Errorf("evictions:\n%s", l)
+			}
+		})
 	}
 }
 

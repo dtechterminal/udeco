@@ -36,12 +36,15 @@ package device
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"log"
+	mrand "math/rand/v2"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -67,6 +70,9 @@ type RescueSSH struct {
 	Admit func() bool
 	// Logf replaces log.Printf.
 	Logf func(string, ...any)
+	// listen replaces net.Listen, randN math/rand's IntN (tests).
+	listen func(network, addr string) (net.Listener, error)
+	randN  func(n int) int
 
 	mu      sync.Mutex
 	ln      net.Listener
@@ -74,9 +80,17 @@ type RescueSSH struct {
 	open    int           // connections served (admit to serve's end)
 	idle    chan struct{} // closed when open drops to 0 (Idle)
 	preauth map[string]int
-	pending map[net.Conn]time.Time // not logged in yet: when admit took it
-	dropped map[net.Conn]bool      // closed by admit for another, its serve not ended yet
+	pending map[net.Conn]pendingConn // not logged in yet
+	seq     uint64                   // connections admit took, for pendingConn.seq
+	dropped map[net.Conn]bool        // closed by admit for another, its serve not ended yet
 	noted   map[string]time.Time
+}
+
+// pendingConn is a connection admit took that has not logged in yet.
+type pendingConn struct {
+	host string
+	at   time.Time
+	seq  uint64 // admit order
 }
 
 func (r *RescueSSH) logf(f string, a ...any) {
@@ -95,7 +109,7 @@ func (r *RescueSSH) init() {
 	r.inner.siteInit()
 	r.inner.site.cfg = SiteSSH{On: true, Users: []SiteUser{{Name: rescueUser}}, NoPasswords: true}
 	r.preauth = map[string]int{}
-	r.pending = map[net.Conn]time.Time{}
+	r.pending = map[net.Conn]pendingConn{}
 	r.dropped = map[net.Conn]bool{}
 	r.noted = map[string]time.Time{}
 }
@@ -282,10 +296,14 @@ func (r *RescueSSH) Start() error {
 	for _, s := range signers {
 		cfg.AddHostKey(s)
 	}
-	ln, err := net.Listen("tcp", r.Listen)
+	listen := r.listen
+	if listen == nil {
+		listen = net.Listen
+	}
+	ln, err := listen("tcp", r.Listen)
 	if h, p, serr := net.SplitHostPort(r.Listen); err != nil && serr == nil && h == "::" {
 		// a kernel without IPv6: the IPv4 wildcard alone
-		if ln4, err4 := net.Listen("tcp", net.JoinHostPort("0.0.0.0", p)); err4 == nil {
+		if ln4, err4 := listen("tcp", net.JoinHostPort("0.0.0.0", p)); err4 == nil {
 			r.logf("rescue ssh: %s: %v: listening on IPv4 alone", r.Listen, err)
 			ln, err = ln4, nil
 		}
@@ -351,8 +369,8 @@ func (r *RescueSSH) accept(ln net.Listener, cfg *ssh.ServerConfig) {
 }
 
 // admit takes a connection slot and one of host's pre-login slots for c
-// (reason "": taken), released by serve. With every slot taken, the
-// oldest connection not logged in yet makes room: it is returned (old,
+// (reason "": taken), released by serve. With every slot taken, a
+// connection not logged in yet makes room (evict): it is returned (old,
 // with how long it was held) for the caller to close, and its slot counts
 // as free from now on (dropped), though its serve gives it back only as it
 // ends. None once Close ran: a connection accepted just before it must
@@ -366,23 +384,73 @@ func (r *RescueSSH) admit(host string, c net.Conn) (reason string, old net.Conn,
 	case r.preauth[host] >= maxPreAuthPerSource:
 		return "too many connections not logged in", nil, 0
 	case r.open-len(r.dropped) >= r.Site.maxConns():
-		var at time.Time
-		for pc, t := range r.pending {
-			if old == nil || t.Before(at) {
-				old, at = pc, t
-			}
-		}
-		if old == nil {
+		if len(r.pending) == 0 {
 			return "too many connections", nil, 0
 		}
-		delete(r.pending, old)
-		r.dropped[old] = true
-		held = time.Since(at)
+		if old, held = r.evict(host); old == nil {
+			return "too many connections not logged in", nil, 0
+		}
 	}
 	r.open++
 	r.preauth[host]++
-	r.pending[c] = time.Now()
+	r.seq++
+	r.pending[c] = pendingConn{host: host, at: time.Now(), seq: r.seq}
 	return "", old, held
+}
+
+// evict takes out of pending the connection that a new one from host
+// replaces: one of the source holding the most, the new one counted.
+// Oldest-first let a host that reconnects each dropped connection at once
+// (from its IPv4 and its fe80:: address) reach the owner's handshake
+// within a few round trips; this way its connections evict each other,
+// and the owner's lone one is at stake only when every source holds one.
+// Sources holding as many, and the connection within the source, are
+// drawn at random (as OpenSSH's MaxStartups drops), so no one can aim at
+// a given handshake. nil: the draw fell on host itself, which holds only
+// the new one (refused). r.mu held.
+func (r *RescueSSH) evict(host string) (old net.Conn, held time.Duration) {
+	n := map[string]int{host: 1}
+	for _, p := range r.pending {
+		n[p.host]++
+	}
+	most := 0
+	var tied []string
+	for h, k := range n {
+		switch {
+		case k > most:
+			most, tied = k, append(tied[:0], h)
+		case k == most:
+			tied = append(tied, h)
+		}
+	}
+	slices.Sort(tied) // a fixed order for the draw (tests' randN)
+	src := tied[r.pick(len(tied))]
+	var cs []net.Conn
+	for pc, p := range r.pending {
+		if p.host == src {
+			cs = append(cs, pc)
+		}
+	}
+	if len(cs) == 0 {
+		return nil, 0
+	}
+	slices.SortFunc(cs, func(a, b net.Conn) int { return cmp.Compare(r.pending[a].seq, r.pending[b].seq) })
+	old = cs[r.pick(len(cs))]
+	held = time.Since(r.pending[old].at)
+	delete(r.pending, old)
+	r.dropped[old] = true
+	return old, held
+}
+
+// pick draws one of n.
+func (r *RescueSSH) pick(n int) int {
+	if n <= 1 {
+		return 0
+	}
+	if r.randN != nil {
+		return r.randN(n)
+	}
+	return mrand.IntN(n)
 }
 
 // loggedIn gives host's pre-login slot back once c's handshake ended,
