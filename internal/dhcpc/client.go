@@ -549,7 +549,17 @@ func (c *Client) bind(ctx context.Context, l *Lease) {
 			c.o.Logf("dhcpc: %s: %v", c.o.Dev, err)
 		}
 	}
-	// a held address (unbind) was old, removed above, or is this lease's
+	// a held address (unbind) is old, removed above, or this lease's; one
+	// that is neither was written while this run had no lease, or over
+	// unbind's (the boot watchdog's one-shot DHCP, heldFile): nothing
+	// renews it and nothing would record it once the file goes
+	if h := c.held(); h != nil && h.CIDR() != l.CIDR() && (old == nil || h.CIDR() != old.CIDR()) {
+		if err := c.o.Link.DelAddr(ctx, h.CIDR()); err != nil {
+			c.o.Logf("dhcpc: %s: removing the held %s: %v", c.o.Dev, h.CIDR(), err)
+		} else {
+			c.o.Logf("dhcpc: %s: removed the held %s (bound %s)", c.o.Dev, h.CIDR(), l.CIDR())
+		}
+	}
 	c.dropHeld()
 }
 
@@ -617,7 +627,8 @@ const HeldSuffix = ".held"
 // It holds the CIDR alone; nothing else reads it, and it is no lease:
 // discovery ignores it. On udeco firmware the boot watchdog's one-shot
 // DHCP (deploy/rescue.sh's udhcpc script) writes it too, when no lease
-// file is there: this client then takes that address over.
+// file is there: this client then takes that address over, at start or,
+// when the file comes while it runs without a lease, at its next bind.
 func (c *Client) heldFile() string {
 	if c.o.LeaseFile == "" {
 		return ""

@@ -615,6 +615,56 @@ func TestNoLinkLocalHeldAcrossRuns(t *testing.T) {
 	}
 }
 
+// The boot watchdog's one-shot DHCP (deploy/rescue.sh) can write the held
+// file while this client runs without a lease (kind=noaddr opens the
+// rescue with the agent up): its address is on br-lan and nothing renews
+// it. The client's next bind takes it over as it does at start: it stays
+// when the server gives the same address and goes otherwise.
+func TestHeldWrittenWhileRunning(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		offer net.IP
+		gone  bool // the watchdog's address is removed
+	}{
+		{"another address", net.IPv4(192, 168, 1, 50), true},
+		{"the same address", net.IPv4(192, 168, 1, 77), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const watchdog = "192.168.1.77/24"
+			srv := newFakeServer()
+			srv.silent = true
+			srv.offers = []net.IP{tc.offer}
+			h := start(t, srv, func(o *Options) { o.LinkLocal = ""; o.FallbackAfter = time.Hour })
+			held := h.lease + HeldSuffix
+			// the client runs (its start read no held file) and has no lease
+			h.until(2*time.Second, "a DISCOVER", func() bool { return len(srv.sentMsgs()) > 0 })
+			if err := h.link.AddAddr(context.Background(), watchdog); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(held, []byte(watchdog+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			srv.set(func(s *fakeServer) { s.silent = false })
+			bound := (&Lease{IP: tc.offer.To4(), Mask: net.CIDRMask(24, 32)}).CIDR()
+			h.until(2*time.Second, "the lease, the held file removed", func() bool {
+				_, err := os.Stat(held)
+				return h.has(bound) && os.IsNotExist(err)
+			})
+			if tc.gone {
+				if h.has(watchdog) {
+					t.Errorf("the watchdog's %s stays on br-lan next to %s, unowned", watchdog, bound)
+				}
+				_, ops, _ := h.link.state()
+				if ia, id := slices.Index(ops, "add "+bound), slices.Index(ops, "del "+watchdog); ia < 0 || id < ia {
+					t.Errorf("ops %v: the held address must stay until the new lease is on", ops)
+				}
+			} else if !h.has(watchdog) {
+				t.Errorf("the leased %s was removed: held and leased are the same address", watchdog)
+			}
+		})
+	}
+}
+
 func TestParseMarshalRoundTrip(t *testing.T) {
 	m := &Message{Op: bootRequest, XID: 0xdeadbeef, Flags: flagBroadcast, CHAddr: testMAC}
 	m.SetOption(optHostname, []byte("x"))
