@@ -103,6 +103,12 @@ func (a *agent) firmwareStart(ctx context.Context) {
 		return
 	}
 	a.startDHCP(ctx)
+	if !a.takeover.Load() || !a.cfg.Apply {
+		// observe and a dry run change nothing on the unit, the LED
+		// included: only a test agent gets here (firmwareConfig turns
+		// takeover and apply on, and startGuard never forces observe)
+		return
+	}
 	a.bg.Add(1)
 	go func() { defer a.bg.Done(); a.ledLoop(ctx) }()
 }

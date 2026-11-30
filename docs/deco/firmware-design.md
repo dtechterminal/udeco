@@ -1,6 +1,6 @@
 # udeco firmware: the Deco X20 V2 as a real UniFi AP
 
-Status: design, now built for phase 1 and tested on the host only: nothing has run on a unit yet. Section 14 lists what was built, what is built but gated off, and what is not built; "As built" notes in the sections below record where the build differs from the design. It builds on the owner's firmware plan (gist `udeco-firmware-plan.md`, which covers the image format, checksums, strip list and partition map) and on what the 2026-11-29 outage taught us. Where this document and the gist disagree, section 1 lists each difference and why.
+Status: design, now built for phase 1 and tested on the host; of the images, only rc.2 has run on a unit (Bedroom, section 3.1). Section 14 lists what was built, what is built but gated off, and what is not built; "As built" notes in the sections below record where the build differs from the design. It builds on the owner's firmware plan (gist `udeco-firmware-plan.md`, which covers the image format, checksums, strip list and partition map) and on what the 2026-11-29 outage taught us. Where this document and the gist disagree, section 1 lists each difference and why.
 
 ## 0. Goal and invariants
 
@@ -26,7 +26,7 @@ Invariants. Each one has an acceptance test in section 12.
 |---|---|---|
 | Its own discovery: a UDP broadcast on a port to be decided, plus mDNS `_udeco._tcp`, with a "udeco controller" on the UCG. | UniFi's own discovery and adoption (section 3). The controller is the stock UniFi Network app. | The UI then shows "Pending adoption" by itself; nothing has to be written on the UCG. |
 | `emergency_root` (S01) deletes udeco on every boot. | Dropped. The agent lives in the read-only rootfs and starts as a procd service; the image puts nothing in `/tp_data` to remove. A boot watchdog takes its place (section 7). | Deleting udeco on every boot is the custom image's emergency fix, not a design. |
-| `persist_root` (S46): telnetd `-l /bin/sh`, `SysAccountLogin on`, tmpsvr security off. | Dropped in every build. Development builds get key-only rescue SSH instead. | I5. Telnet gives an unauthenticated root shell to the whole LAN and the Wi-Fi. |
+| `persist_root` (S46): telnetd `-l /bin/sh`, `SysAccountLogin on`, tmpsvr security off. | Dropped in every build. Every build gets the key-only rescue SSH instead (section 9); development builds also keep TP-Link's dropbear, key-only. | I5. Telnet gives an unauthenticated root shell to the whole LAN and the Wi-Fi. |
 | "Root password set at build time as fallback." | No password, in any build. | I5. A password baked into the image is the same on every unit. |
 | Reset: kill the agent, remove state.json, `jffs2reset -y`, reboot. | The same idea, as a UniFi factory default (section 6). The user-config reset uses TP-Link's own call. | Stock resets with `lua … app_cloudfirm.config_factory()` (`etc/rc.button/reset`). Whether `jffs2reset` applies to the X20's user-config is unverified. |
 | Reset on stock firmware with udeco deployed (the branch `fix/deco-controller-loss` work) removes udeco and runs TP-Link's reset. | Kept for the stock-firmware deployment only. On udeco firmware, reset is a factory default into pending adoption. | Two products: stock plus udeco must be able to go back to TP-Link; udeco firmware has no TP-Link to go back to. |
@@ -213,7 +213,7 @@ Open conditions:
 - a stalled boot;
 - a silent agent;
 - a short button press;
-- no routable IPv4 on br-lan for 5 min (`rescueNoAddr` in `cmd/udeco-ap/rescue.go`, `NOADDR` in `deploy/rescue.sh`; section 3.1); the rescue is then reached over link-local.
+- no routable IPv4 on br-lan for 5 min (`rescueNoAddr` in `cmd/udeco-ap/rescue.go`, `NOADDR` in `deploy/rescue.sh`; section 3.1); the rescue is then reached over link-local, on 2022 and, beside a running agent, on the boot watchdog's own server on 2023.
 
 As built, no carrier is not a reason of its own (section 14, Not built). A pulled uplink keeps its leased address, so the rescue opens after `rescue_after_s` of controller silence; meanwhile, unless `uplink_ssid_down` is false, the SSIDs go down 5 s after the uplink's carrier did (`cmd/udeco-ap/uplink.go`), so the Wi-Fi way in below is gone too until the carrier is back.
 
@@ -278,6 +278,7 @@ None of these has been run: no bench unit has been flashed yet. Each is to be ru
 | Test | Pass when |
 |---|---|
 | Pull power 20× at random points | It comes back every time with link, a lease and an inform within 3 min. |
+| DHCP blocked for the unit, then let through (the agent's own client holds the lease from rc.3, section 3.1) | A lease within 60 s of boot; blocked, `169.254.x.y` on after 60 s and the rescue open on 2022 and 2023 by 315 s; let through, the lease back, the link-local address off and the 2023 server drained. |
 | Agent binary replaced by `exit 1` | The boot completes (done_boot), the PHYs are up, there's an IPv4, and rescue SSH answers through the boot watchdog. |
 | Boot script that sleeps 900 s | Rescue opens by 315 s and the PHYs are up. One auto-reboot happens, no more than 2 per hour. |
 | Controller off for 24 h | Clients keep being served throughout, rescue opens at 600 s, and it reconnects and closes 10 min after the controller returns. No hand-back is possible: the code isn't in the build. |
@@ -317,7 +318,6 @@ Built and tested on the host (`go test ./...` and `go test -tags udecofw ./...`,
 Built but gated off:
 - **The on-unit flash write (phase B).** `abSlotSwitchVerified` is `false` (`internal/fwupdate/ab.go`) and `UnprovenSlots` refuses the slot switch. Firmware updates are verified by their signed manifest and reported for CFE recovery; the image is not downloaded.
 - **Every update.** Updates are refused while `firmware/deco-x20/release-signing.pub` is the placeholder.
-- **The agent's own DHCP client.** Holds the lease from rc.3 (smartipd stripped); the first bench run must show a lease within 60 s, and link-local plus rescue on 2022/2023 with DHCP blocked.
 
 Not built:
 - the watchdog's bounded auto-reboot (section 7);

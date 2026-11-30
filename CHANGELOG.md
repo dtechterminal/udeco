@@ -267,7 +267,8 @@ with the agent in it (`tools/deco-fw`, `firmware/deco-x20`).
 
 **Built:** tested in code (a synthetic UBI image, the stock image when
 `DECO_STOCK_BIN` is set, the reset handler on a fake root), and
-cross-checked with ubi_reader. Not yet flashed to a unit. The KEEP and
+cross-checked with ubi_reader. Of the images, only rc.2 has run on a unit
+(Bedroom: see "br-lan's address on udeco firmware" below). The KEEP and
 VERIFY services, and which of them listen, are to be checked on a bench
 unit.
 
@@ -513,13 +514,18 @@ CI runs every test suite:
   `v0.3.9-rc.3-dev.<run>` sorted above `v0.3.9-rc.4`, so a unit on that
   image refused rc.4 from the controller's upgrade command as not newer,
   and `v0.3.9-dev.<run>` sorted below `v0.3.9`, so a unit on newer dev
-  code was offered the older release.
+  code was offered the older release. A local build
+  (`tools/deco-fw/ci-build.sh` or `build.sh` without `--version`) takes
+  the same version from `tools/deco-fw/dev-version.sh`, numbered by the
+  commits since the tag; its `git describe` default had the same two
+  faults (`v0.3.9-rc.3-2-g<hash>` above rc.4, `v0.3.8-2-g<hash>` below
+  v0.3.8).
 
 **Built:** `TestCIRunsEveryTestSuite` and `TestCIDevVersionOrder` (the
 version step's own script, against `internal/fwbundle`'s order) hold
 both. Not yet run on GitHub.
 
-Review fixes to the rescue SSH and the boot watchdog:
+Review fixes to the rescue SSH, the boot watchdog and the event log:
 
 - **The watchdog reads the agent's config.** On udeco firmware with no
   `/tp_data/udeco/udeco-ap.json`, the agent reads the image's
@@ -541,6 +547,9 @@ Review fixes to the rescue SSH and the boot watchdog:
   so one could drop another's line or rename a half-written file. Each now
   appends its line, and the trim runs under a flock on
   `/tmp/udeco/events.lock`.
+- **A resource alarm is one event while it holds** (both builds). Its
+  text carries the live kB figures, and each reading whose figures moved
+  wrote another `RESOURCE ALARM` to `events.log`, up to one a minute.
 - **The watchdog's DHCP address has an owner.** Its one-shot lease, which
   nothing renews, is recorded in `/tmp/udeco/lease.json.held` when the
   agent holds no lease, so the agent's client removes it at its first bind

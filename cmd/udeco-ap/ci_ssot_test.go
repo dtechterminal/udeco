@@ -197,7 +197,10 @@ func TestCIRunsEveryTestSuite(t *testing.T) {
 // last tag and below every release that can follow it (fwbundle Compare,
 // the order the units' updater goes by), so a unit on a dev image is never
 // offered an older release and never takes itself for newer than the next
-// one. Runs the step's own script, with a fake git.
+// one. Runs the step's own script, with a fake git. A local image build
+// (tools/deco-fw ci-build.sh or build.sh with no --version) takes its
+// version from the same dev-version.sh, numbered by the commits since the
+// tag: git describe's, their default before, sorted wrongly both ways.
 func TestCIDevVersionOrder(t *testing.T) {
 	sh, err := exec.LookPath("bash") // GitHub's run: shell
 	if err != nil {
@@ -205,19 +208,29 @@ func TestCIDevVersionOrder(t *testing.T) {
 			t.Skip("no bash or sh")
 		}
 	}
+	root := repotest.Root(t)
 	script := ciRun(t, ciJob(t, "firmware"), "version")
 	bin := t.TempDir()
-	git := "#!/bin/sh\ncase $1 in\ndescribe) [ -n \"$FAKE_TAG\" ] || exit 128; echo \"$FAKE_TAG\" ;;\nlog) echo 2026-11-30T00:00:00Z ;;\nesac\n"
+	git := "#!/bin/sh\ncase $1 in\ndescribe) [ -n \"$FAKE_TAG\" ] || exit 128; echo \"$FAKE_TAG\" ;;\nrev-list) echo 3 ;;\nlog) echo 2026-11-30T00:00:00Z ;;\nesac\n"
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(git), 0o755); err != nil {
 		t.Fatal(err)
+	}
+	env := func(tag string, more ...string) []string {
+		return append(append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "FAKE_TAG="+tag), more...)
+	}
+	parse := func(what, tag, v string) string {
+		t.Helper()
+		if _, err := fwbundle.ParseVersion(v); err != nil {
+			t.Fatalf("%s (tag %q): %v", what, tag, err)
+		}
+		return v
 	}
 	version := func(ref, refType, tag string) string {
 		t.Helper()
 		out := filepath.Join(t.TempDir(), "out")
 		cmd := exec.Command(sh, "-e", "-c", script)
-		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-			"GITHUB_OUTPUT="+out, "GITHUB_REF_TYPE="+refType, "GITHUB_REF_NAME="+ref,
-			"GITHUB_RUN_NUMBER=57", "FAKE_TAG="+tag)
+		cmd.Dir = root // a step runs in the checkout
+		cmd.Env = env(tag, "GITHUB_OUTPUT="+out, "GITHUB_REF_TYPE="+refType, "GITHUB_REF_NAME="+ref, "GITHUB_RUN_NUMBER=57")
 		if b, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("version step (tag %q): %v\n%s", tag, err, b)
 		}
@@ -227,14 +240,23 @@ func TestCIDevVersionOrder(t *testing.T) {
 		}
 		for _, l := range strings.Split(string(b), "\n") {
 			if v, ok := strings.CutPrefix(l, "version="); ok {
-				if _, err := fwbundle.ParseVersion(v); err != nil {
-					t.Fatalf("version step (tag %q): %v", tag, err)
-				}
-				return v
+				return parse("version step", tag, v)
 			}
 		}
 		t.Fatalf("version step (tag %q) wrote no version=: %q", tag, b)
 		return ""
+	}
+	// local: dev-version.sh as ci-build.sh and build.sh run it
+	local := func(tag string) string {
+		t.Helper()
+		cmd := exec.Command(sh, "tools/deco-fw/dev-version.sh")
+		cmd.Dir = root
+		cmd.Env = env(tag)
+		b, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("dev-version.sh (tag %q): %v", tag, err)
+		}
+		return parse("dev-version.sh", tag, strings.TrimSpace(string(b)))
 	}
 	if v := version("v0.3.9-rc.4", "tag", "v0.3.9-rc.3"); v != "v0.3.9-rc.4" {
 		t.Errorf("a tag's version is %s, want the tag v0.3.9-rc.4", v)
@@ -248,16 +270,27 @@ func TestCIDevVersionOrder(t *testing.T) {
 		{"v0.3.9", []string{"v0.3.9", "v0.3.9-rc.4"}, []string{"v0.3.10-rc.1", "v0.3.10-alpha", "v0.3.10", "v0.4.0"}},
 		{"", []string{"v0.0.0"}, []string{"v0.0.1-rc.1", "v0.0.1", "v0.1.0"}},
 	} {
-		dev := version("deco", "branch", c.last)
-		for _, w := range c.below {
-			if n, err := fwbundle.CompareVersions(dev, w); err != nil || n <= 0 {
-				t.Errorf("after tag %q the dev build %s does not sort above %s (%d, %v)", c.last, dev, w, n, err)
+		for _, dev := range []string{version("deco", "branch", c.last), local(c.last)} {
+			for _, w := range c.below {
+				if n, err := fwbundle.CompareVersions(dev, w); err != nil || n <= 0 {
+					t.Errorf("after tag %q the dev build %s does not sort above %s (%d, %v)", c.last, dev, w, n, err)
+				}
+			}
+			for _, w := range c.above {
+				if n, err := fwbundle.CompareVersions(dev, w); err != nil || n >= 0 {
+					t.Errorf("after tag %q the dev build %s does not sort below %s (%d, %v)", c.last, dev, w, n, err)
+				}
 			}
 		}
-		for _, w := range c.above {
-			if n, err := fwbundle.CompareVersions(dev, w); err != nil || n >= 0 {
-				t.Errorf("after tag %q the dev build %s does not sort below %s (%d, %v)", c.last, dev, w, n, err)
-			}
+	}
+	if v := local("v0.3.9-rc.3"); v != "v0.3.9-rc.3.dev.3" {
+		t.Errorf("a local build 3 commits after v0.3.9-rc.3 is %s, want v0.3.9-rc.3.dev.3", v)
+	}
+	// with no --version, the image scripts take dev-version.sh's
+	def := regexp.MustCompile(`(?m)^\[ -n "\$version" \] \|\| version=\$\((cd "\$REPO" && )?sh "\$HERE/dev-version\.sh"`)
+	for _, f := range []string{"tools/deco-fw/ci-build.sh", "tools/deco-fw/build.sh"} {
+		if !def.MatchString(repotest.Read(t, f)) {
+			t.Errorf("%s: with no --version, the version is not tools/deco-fw/dev-version.sh's", f)
 		}
 	}
 }

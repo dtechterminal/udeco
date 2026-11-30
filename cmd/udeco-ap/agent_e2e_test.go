@@ -263,7 +263,7 @@ func (u *e2eUnit) wlGetter(args []string) (wlOut, bool) {
 
 // mutating lists the calls that would change the unit: anything but a
 // `wl` getter the captures (or the research table) answer, `ubus call
-// service list`, and iptables -S/-C.
+// service list`, iptables -S/-C, and udeco firmware's LED calls.
 func (u *e2eUnit) mutating() []string {
 	u.mu.Lock()
 	calls := slices.Clone(u.calls)
@@ -293,6 +293,12 @@ func (u *e2eUnit) mutating() []string {
 			}
 		case "ubus":
 			if strings.Join(c[1:], " ") == "call service list" {
+				continue
+			}
+			// udeco firmware's LED loop (fwled_udecofw.go) is the agent's
+			// own, outside the DryRun forced on decosys and bcmwifi here:
+			// the rescue the capture's uptime opens shows on it
+			if firmwareBuild && len(c) > 2 && c[1] == "call" && c[2] == "leds" {
 				continue
 			}
 		case "iptables", "ip6tables":

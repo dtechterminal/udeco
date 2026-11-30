@@ -26,7 +26,8 @@
 #      (the one udeco-fw-*.bin there), its .sha256, the firmware agent and
 #      SHA256SUMS.
 #
-# --version defaults to $UDECO_VERSION, else git describe --tags --always.
+# --version defaults to $UDECO_VERSION, else tools/deco-fw/dev-version.sh's
+# (the last tag's dev version, as CI's for a build that is not a tag).
 # SOURCE_DATE_EPOCH defaults to the commit's time (reproducible squashfs).
 # Signing is the release job's (cmd/udeco-fwsign), not this script's.
 set -euo pipefail
@@ -61,7 +62,7 @@ done
 # DIR relative to where this was run from
 case $out in /*) ;; *) [ "$out" = dist/firmware ] && out=$REPO/$out || out=$PWD/$out ;; esac
 cd "$REPO"
-[ -n "$version" ] || version=$(git describe --tags --always 2>/dev/null) || die "no --version and no git describe"
+[ -n "$version" ] || version=$(sh "$HERE/dev-version.sh") || die "no --version, and dev-version.sh made none"
 case $version in *[!A-Za-z0-9._-]* | '') die "version $version: letters, digits and ._- only" ;; esac
 commit=$(git rev-parse HEAD 2>/dev/null || echo unknown)
 if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then

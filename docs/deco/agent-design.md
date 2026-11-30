@@ -306,7 +306,7 @@ boot, so a boot stuck before the gate counts), or `/tmp/udeco/rescue-open` exist
 button, the watchdog, the agent's own request), the request for at most 30 min from when the agent first saw
 it, counted on `/proc/uptime`, then removed; or, from 300 s of uptime, TP-Link's `/tmp/done_boot` is missing
 or the agent's own heartbeat `/tmp/udeco/hb` is 180 s old (the watchdog's reasons: while an agent runs it
-starts no server of its own, so a stuck Wi-Fi worker must not leave this one closed). It closes 10 min after the last reason went. Closed, a new
+starts no server of its own on `rescue_port`, so a stuck Wi-Fi worker must not leave this one closed). It closes 10 min after the last reason went. Closed, a new
 connection is refused before the handshake; an open session stays. In takeover the inbound fence follows
 (`decosys.SetRescue`): closed, a DROP of the port right behind ESTABLISHED; open, an ACCEPT from br-lan (IPv6
 from fe80::/10 only) as UDECO-IN's first rule, ahead of every drop (the login lock drops only :22 and
@@ -323,7 +323,9 @@ server's. The watchdog forgets a server it stopped (`/tmp/udeco/rescue-sshd.drai
 it only past that hour and a minute (`DRAIN`). A server that a SIGTERM from elsewhere stopped (the owner's
 `kill`) does the same itself while the watchdog's `rescue-sshd.pid` still names it, so the watchdog starts a
 new one that listens instead of keeping the drained one. `deploy/deco-ap.sh` stops and waits for the agents
-only, never the watchdog's server, which may carry the deploy's own session. Its link-local port is 2023, or the next one up
+only, never the watchdog's server, which may carry the deploy's own session. With an agent running and br-lan without a routable IPv4 for 300 s
+(its only reason), the watchdog serves its own beside the agent's, for a way in over link-local that does not
+wait on the agent's rescue decision. That link-local port is 2023, or the next one up
 that is neither `rescue_port` nor `sshd_port`; a server it started that ended since is one event with its
 log's tail, then started again quietly on every pass until one has run an hour (`KEPT`, from
 `/tmp/udeco/rescue-sshd.since`; one alive for a pass that dies again is no new line): a server writes its

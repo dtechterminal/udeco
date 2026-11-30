@@ -16,6 +16,7 @@ build fetches it from TP-Link's official download.
 | `deco_fw_tool.py` | The image tool. Subcommands: `extract`, `build`, `fixcrc`, `verify`, `elfdeps` and `prune-links`. |
 | `build.sh` | Builds one image from a stock zip or .bin and an agent binary. |
 | `ci-build.sh` | The release pipeline's build: download, both agents, then `build.sh`. |
+| `dev-version.sh` | The version of a build that is not a release tag (CI's, and `ci-build.sh`'s or `build.sh`'s without `--version`): above the last tag, below every release after it. |
 | `gen-rescue.sh` | Makes the image's `/usr/sbin/udeco-rescue` from `deploy/rescue.sh`. |
 | `genkey.sh` | Makes the release signing key ([packaging/deco](../../packaging/deco/README.md#firmware-releases)). |
 | `test_deco_fw_tool.py`, `test_overlay.py` | The tests. |
