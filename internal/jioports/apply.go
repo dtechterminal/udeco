@@ -40,8 +40,13 @@ type Options struct {
 	// is locked unless listed.
 	Unlocked []int
 	// Uplink is the port the agent tracks as the uplink now (eth0.4.1);
-	// a LAN port whose untagged device it is, is not changed.
+	// a LAN port whose untagged device it is gets no setting, and is put
+	// back in the LAN bridge if it is not there (the uplink moved onto a
+	// port on a VLAN: the unit's address is on the LAN bridge).
 	Uplink func() string
+	// Held reports whether the agent's loop guard holds a port's untagged
+	// device out of the LAN bridge: such a port is not moved (nil: none).
+	Held func(dev string) bool
 	// DryRun: plans are logged, nothing changes (config apply=false).
 	DryRun bool
 	Logf   func(string, ...any)
@@ -189,6 +194,51 @@ func (m *Manager) Prepare(w Want) {
 		vids[v] = true
 	}
 	m.o.B.SetPortVLANs(vids)
+	if pd, ok := m.o.B.(PortDevSetter); ok {
+		var devs []string
+		for _, p := range m.l.LANPorts {
+			if want := w.Port(m.l.Idx(p)); m.managed(p) && !want.Disabled {
+				for _, v := range want.Tagged {
+					devs = append(devs, m.l.Parent(p)+"."+strconv.Itoa(v))
+				}
+			}
+		}
+		pd.SetPortDevs(devs)
+	}
+}
+
+// PortDevSetter is a Bridger that is told the ports' wanted tagged VLAN
+// devices (bcmwifi: its Wi-Fi plan keeps exactly those in the VLAN
+// bridges and takes any other <port>.<vid> for an old uplink's).
+type PortDevSetter interface {
+	SetPortDevs(devs []string)
+}
+
+// isUplink reports whether port p is the tracked uplink now.
+func (m *Manager) isUplink(p int) bool { return m.l.Untagged(p) == m.o.Uplink() }
+
+// held reports whether the loop guard holds port p out of the LAN bridge.
+func (m *Manager) held(p int) bool { return m.o.Held != nil && m.o.Held(m.l.Untagged(p)) }
+
+// uplinkBack puts port p, the tracked uplink now, back in the LAN bridge
+// when it is not there (its tagged devices stay: the VLAN SSIDs use the
+// uplink's). It reports whether the port is in the LAN bridge.
+func (m *Manager) uplinkBack(ctx context.Context, p int, l Live, r *Report) bool {
+	lan := m.o.B.LANBridge()
+	if l.Bridge == lan {
+		return true
+	}
+	if m.o.DryRun {
+		m.o.Logf("ports: dry run: port %d is the uplink now and would go back into %s (it is %s)", p, lan, m.describe(l))
+		return false
+	}
+	if err := m.o.B.PortToBridge(ctx, m.l.Untagged(p), 0); err != nil {
+		r.note("port %d is the uplink now and is not in %s (%s): putting it back failed: %v (retried)", p, lan, m.describe(l), err)
+		return false
+	}
+	r.Steps++
+	r.Ports[p] = "the uplink, back in " + lan
+	return true
 }
 
 // Report is the result of an Apply or Restore.
@@ -217,11 +267,16 @@ func (r *Report) note(f string, args ...any) { r.Notes = append(r.Notes, fmt.Spr
 func (m *Manager) Apply(ctx context.Context, w Want) Report {
 	r := newReport()
 	m.Prepare(w)
-	uplink := m.o.Uplink()
 	for _, p := range m.l.LANPorts {
 		want := w.Port(m.l.Idx(p))
 		l := m.live(p)
 		switch {
+		case m.isUplink(p):
+			m.uplinkBack(ctx, p, l, &r)
+			if !want.Default() {
+				r.note("port %d is the uplink now: the controller's setting (%s) is not applied", p, want)
+			}
+			continue
 		case m.Locked(p):
 			if !want.Default() {
 				r.note("port %d is locked (config ports_unlocked): the controller's setting (%s) is not applied; it stays on the untagged LAN", p, want)
@@ -230,8 +285,8 @@ func (m *Manager) Apply(ctx context.Context, w Want) Report {
 				r.note("port %d is locked and is not on the plain LAN now (%s): left as it is", p, m.describe(l))
 			}
 			continue
-		case m.l.Untagged(p) == uplink:
-			r.note("port %d is the uplink now: the controller's setting (%s) is not applied", p, want)
+		case m.held(p):
+			r.note("port %d is held out of %s by the loop guard: the controller's setting (%s) waits until it is back", p, m.o.B.LANBridge(), want)
 			continue
 		case m.is(l, want):
 			delete(m.failed, p)
@@ -407,16 +462,17 @@ func (m *Manager) putBack(ctx context.Context, p int, back *PortWant) error {
 	return nil
 }
 
-// managed reports whether the agent may change port p now: not locked and
-// not the uplink.
-func (m *Manager) managed(p int) bool { return !m.Locked(p) && m.l.Untagged(p) != m.o.Uplink() }
+// managed reports whether the agent may change port p now: not locked,
+// not the uplink and not held out by the loop guard.
+func (m *Manager) managed(p int) bool { return !m.Locked(p) && !m.isUplink(p) && !m.held(p) }
 
 // OffLAN lists the ports the agent may change that are not on the plain
 // LAN now (untagged LAN, no tagged VLANs).
 func (m *Manager) OffLAN() []int {
 	var out []int
 	for _, p := range m.l.LANPorts {
-		if m.managed(p) && !m.is(m.live(p), PortWant{}) {
+		l := m.live(p)
+		if m.managed(p) && !m.is(l, PortWant{}) || m.isUplink(p) && l.Bridge != m.o.B.LANBridge() {
 			out = append(out, p)
 		}
 	}
@@ -505,6 +561,12 @@ func (m *Manager) Restore(ctx context.Context) Report {
 		return r
 	}
 	for _, p := range m.l.LANPorts {
+		if m.isUplink(p) {
+			if !m.uplinkBack(ctx, p, m.live(p), &r) {
+				r.Failed[p] = fmt.Errorf("port %d is the uplink and is not in %s", p, m.o.B.LANBridge())
+			}
+			continue
+		}
 		if !m.managed(p) {
 			continue
 		}

@@ -139,15 +139,9 @@ func (a *agent) portsSetup() bool {
 		return false
 	}
 	l := a.lay()
-	if pp, ok := a.wifi.(interface{ SetPortParents([]string) }); ok {
-		var devs []string
-		for _, p := range l.LANPorts {
-			devs = append(devs, l.Parent(p))
-		}
-		pp.SetPortParents(devs)
-	}
 	a.ports.mgr = jioports.New(jioports.Options{B: b, Layout: l, Unlocked: a.cfg.PortsUnlocked, DryRun: !a.cfg.Apply, Logf: a.logf,
-		Uplink: func() string { u, _ := a.topo.uplinkName.Load().(string); return u }})
+		Uplink: func() string { u, _ := a.topo.uplinkName.Load().(string); return u },
+		Held:   func(dev string) bool { _, out := a.topo.out.Load(dev); return out }})
 	a.ports.w = portWatch{confirm: a.cfg.portsConfirm(), loss: a.cfg.portsLoss(), lastOK: a.o.now(),
 		pending: map[int]portPending{}, lossWant: map[int]string{}}
 	var free []string

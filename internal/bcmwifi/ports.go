@@ -22,11 +22,14 @@ import (
 // which also holds the uplink's <uplink>.N (vlanUpSteps). The uplink port
 // and its VLAN devices are never handed over: every method refuses them.
 //
-// The Wi-Fi plan keeps the ports' VLAN bridges (SetPortVLANs) and their
-// tagged devices (SetPortParents: a <port>.N in br-vN is not a stale
-// uplink's), and before it deletes a VLAN bridge it puts a LAN port's
-// untagged device back into br-lan (vlanDownSteps), so neither a Wi-Fi
-// apply nor the hand-back leaves a port in no bridge.
+// The Wi-Fi plan keeps the ports' VLAN bridges (SetPortVLANs) and the
+// tagged devices the ports want (SetPortDevs: any other <port>.N in br-vN
+// is taken for an old uplink's and removed, as one made while that port
+// was briefly the uplink), and before it deletes a VLAN bridge it puts a
+// LAN port's untagged device back into br-lan (vlanDownSteps), so neither
+// a Wi-Fi apply nor the hand-back leaves a port in no bridge. The one
+// change made to the uplink is putting it back into br-lan (the uplink
+// moved onto a port on a VLAN).
 
 // portVLANDevRE: an Ethernet port's 802.1Q device, <port>.N.
 var portVLANDevRE = regexp.MustCompile(`^(eth[0-9]+)\.([0-9]{1,4})$`)
@@ -45,25 +48,23 @@ func (a *Applier) SetPortVLANs(vids map[int]bool) {
 	}
 }
 
-// SetPortParents names the LAN ports whose VLAN devices the plan must not
-// take for an old uplink's (the agent's layout: jioports.Deco's port 1).
-func (a *Applier) SetPortParents(devs []string) {
+// SetPortDevs names the tagged VLAN devices the LAN ports want
+// (<port>.<vid>, jioports Manager.Prepare): the plan keeps exactly these in
+// the VLAN bridges besides the uplink's own.
+func (a *Applier) SetPortDevs(devs []string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.portParents = map[string]bool{}
+	a.portDevs = map[string]bool{}
 	for _, d := range devs {
-		if ifnameOK(d) && !strings.Contains(d, ".") {
-			a.portParents[d] = true
+		if portVLANDevRE.MatchString(d) {
+			a.portDevs[d] = true
 		}
 	}
 }
 
-// isPortVLANDev reports whether dev is a LAN port's tagged VLAN device
-// (a.mu held).
-func (a *Applier) isPortVLANDev(dev string) bool {
-	m := portVLANDevRE.FindStringSubmatch(dev)
-	return m != nil && a.portParents[m[1]]
-}
+// isPortVLANDev reports whether dev is a tagged VLAN device a LAN port
+// wants (a.mu held).
+func (a *Applier) isPortVLANDev(dev string) bool { return a.portDevs[dev] }
 
 // LANBridge is the bridge of the untagged LAN.
 func (a *Applier) LANBridge() string { return unit.LANBridge }
@@ -85,12 +86,12 @@ func (a *Applier) portUplink() (string, error) {
 }
 
 // lanPortDev checks that dev is an Ethernet port's own netdev, not the
-// uplink, and exists (a.mu held).
-func (a *Applier) lanPortDev(dev, up string) error {
+// uplink (unless uplinkOK), and exists (a.mu held).
+func (a *Applier) lanPortDev(dev, up string, uplinkOK bool) error {
 	switch {
 	case !ifnameOK(dev) || !strings.HasPrefix(dev, "eth") || strings.Contains(dev, "."):
 		return fmt.Errorf("%s is not an Ethernet port", dev)
-	case dev == up:
+	case dev == up && !uplinkOK:
 		return fmt.Errorf("%s is the uplink port: not changed", dev)
 	case !a.netdevExists(dev):
 		return fmt.Errorf("%s: no such device", dev)
@@ -117,8 +118,8 @@ func (a *Applier) moveSteps(dev, br string) []Step {
 // PortToBridge puts a LAN port's netdev into br-lan (vid 0), into VLAN
 // vid's bridge (made, with the uplink's VLAN device, when missing), or into
 // no bridge at all (vid < 0: the port's untagged frames go nowhere). The
-// flow cache is flushed after the change, so no accelerated flow keeps the
-// old path.
+// uplink is refused, except into br-lan. The flow cache is flushed after
+// the change, so no accelerated flow keeps the old path.
 func (a *Applier) PortToBridge(ctx context.Context, dev string, vid int) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -126,7 +127,7 @@ func (a *Applier) PortToBridge(ctx context.Context, dev string, vid int) error {
 	if err != nil {
 		return err
 	}
-	if err := a.lanPortDev(dev, up); err != nil {
+	if err := a.lanPortDev(dev, up, vid == 0); err != nil {
 		return err
 	}
 	var st []Step
@@ -155,7 +156,7 @@ func (a *Applier) EnsurePortVLAN(ctx context.Context, parent string, vid int) (s
 	if err != nil {
 		return "", err
 	}
-	if err := a.lanPortDev(parent, up); err != nil {
+	if err := a.lanPortDev(parent, up, false); err != nil {
 		return "", err
 	}
 	dev := parent + "." + itoa(vid)

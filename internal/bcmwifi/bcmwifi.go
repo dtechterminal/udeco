@@ -181,9 +181,9 @@ type Applier struct {
 	fcOff  bool
 	fcNote string
 	// portVLANs: the VLAN bridges the LAN ports use (SetPortVLANs);
-	// portParents: the LAN ports' netdevs (SetPortParents; ports.go)
-	portVLANs   map[int]bool
-	portParents map[string]bool
+	// portDevs: the tagged devices they want (SetPortDevs; ports.go)
+	portVLANs map[int]bool
+	portDevs  map[string]bool
 	// twtSeen: band -> the TWT line Tick logged last (twt.go)
 	twtSeen map[string]string
 	// txCeil: radio+chanspec -> tx power ceiling (dBm), txRep: band -> the

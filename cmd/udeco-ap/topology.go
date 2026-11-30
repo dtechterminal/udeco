@@ -66,10 +66,13 @@ type topology struct {
 	// delifQueued: port -> a delif job is queued and has not finished yet
 	// (loop goroutine stores, worker deletes)
 	delifQueued sync.Map
-	announce    atomic.Pointer[lldpAnnounce]
-	gwIP        atomic.Value // string: the gateway's IP (guest policy)
-	gwMAC       atomic.Value // string: the gateway's MAC (guest policy: the only L2 peer guests may reach)
-	uplinkName  atomic.Value // string: uplink, for the worker (port VLANs never change it)
+	// out: port -> true while the loop guard holds it out of br-lan
+	// (removed's keys, for the worker: the port manager leaves it alone)
+	out        sync.Map
+	announce   atomic.Pointer[lldpAnnounce]
+	gwIP       atomic.Value // string: the gateway's IP (guest policy)
+	gwMAC      atomic.Value // string: the gateway's MAC (guest policy: the only L2 peer guests may reach)
+	uplinkName atomic.Value // string: uplink, for the worker (port VLANs never change it)
 	// wired: the Ethernet ports of the last reading, sorted, for the
 	// uplink watcher while no uplink is known (uplink.go)
 	wired atomic.Pointer[[]string]
@@ -311,6 +314,7 @@ func (a *agent) loopGuard(ports map[string]apstate.Port, lldpPorts []string, now
 			continue
 		}
 		delete(t.removed, p)
+		t.out.Delete(p)
 		a.event("loop guard: " + reason + ": " + p + " back into br-lan")
 		a.submit("loop guard "+p, func(ctx context.Context) { a.bridgePort(ctx, p, "", true) })
 	}
@@ -318,7 +322,9 @@ func (a *agent) loopGuard(ports map[string]apstate.Port, lldpPorts []string, now
 		return
 	}
 	for p, pp := range ports {
-		if p == t.uplink || !pp.Up || t.removed[p] != "" {
+		if p == t.uplink || !pp.Up || t.removed[p] != "" || pp.BridgePort == 0 {
+			// a port outside br-lan (the port manager's VLAN or disabled
+			// port) makes no loop through it
 			continue
 		}
 		why := ""
@@ -339,6 +345,7 @@ func (a *agent) loopGuard(ports map[string]apstate.Port, lldpPorts []string, now
 			continue
 		}
 		t.removed[p] = why
+		t.out.Store(p, true)
 		a.event(fmt.Sprintf("!!!!! LOOP GUARD: %s on both %s (uplink) and %s: taking %s out of br-lan !!!!!", evidence, t.uplink, p, p))
 		a.queueDelif(p, why)
 	}
@@ -372,6 +379,7 @@ func (a *agent) observeRemoved(p string, pp apstate.Port, ok bool, reason string
 	t := a.topo
 	if ok && pp.BridgePort != 0 {
 		delete(t.removed, p)
+		t.out.Delete(p)
 		delete(t.held, p)
 		a.event("loop guard: " + p + " is in br-lan again: no longer tracked as out (observe mode)")
 		return

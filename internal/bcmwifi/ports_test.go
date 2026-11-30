@@ -18,7 +18,6 @@ func TestPortMethodsRefuseUplink(t *testing.T) {
 	f := newFakeDev(t)
 	a := newTestApplier(f, false)
 	applyOK(t, a, twoSSIDs())
-	a.SetPortParents([]string{"eth0"})
 	if err := a.PortToBridge(ctx, "eth1", 30); err == nil {
 		t.Error("the uplink moved to a VLAN bridge")
 	}
@@ -34,6 +33,9 @@ func TestPortMethodsRefuseUplink(t *testing.T) {
 	if err := a.PortToBridge(ctx, "wl02", 30); err == nil {
 		t.Error("a vif moved as a port")
 	}
+	if err := a.PortToBridge(ctx, "eth1", 0); err != nil {
+		t.Errorf("the uplink refused into br-lan: %v", err)
+	}
 	if a.bridgeOf("eth1") != unit.LANBridge {
 		t.Errorf("eth1 in %q", a.bridgeOf("eth1"))
 	}
@@ -48,7 +50,7 @@ func TestPortVLANsKeptByWifiPlan(t *testing.T) {
 	f := newFakeDev(t)
 	a := newTestApplier(f, false)
 	applyOK(t, a, twoSSIDs())
-	a.SetPortParents([]string{"eth0"})
+	a.SetPortDevs([]string{"eth0.40"})
 	a.SetPortVLANs(map[int]bool{30: true, 40: true})
 	if err := a.PortToBridge(ctx, "eth0", 30); err != nil {
 		t.Fatal(err)
@@ -99,7 +101,6 @@ func TestHandBackPutsPortOnLAN(t *testing.T) {
 	f := newFakeDev(t)
 	a := newTestApplier(f, false)
 	applyOK(t, a, twoSSIDs())
-	a.SetPortParents([]string{"eth0"})
 	a.SetPortVLANs(map[int]bool{30: true})
 	if err := a.PortToBridge(ctx, "eth0", 30); err != nil {
 		t.Fatal(err)
@@ -109,5 +110,41 @@ func TestHandBackPutsPortOnLAN(t *testing.T) {
 	}
 	if a.bridgeOf("eth0") != unit.LANBridge || a.netdevExists("br-v30") {
 		t.Errorf("after the hand-back: eth0 in %q, br-v30 %v", a.bridgeOf("eth0"), a.netdevExists("br-v30"))
+	}
+}
+
+// While the uplink is briefly the LAN port (eth0), the SSIDs' VLAN 20 gets
+// eth0.20; once the uplink is eth1 again that device goes, while the
+// tagged device the port wants (eth0.40) stays.
+func TestUplinkFlapLeavesNoSSIDVLANOnPort(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeDev(t)
+	a := newTestApplier(f, false)
+	applyOK(t, a, twoSSIDs())
+	a.SetPortDevs([]string{"eth0.40"})
+	a.SetPortVLANs(map[int]bool{40: true})
+	if _, err := a.EnsurePortVLAN(ctx, "eth0", 40); err != nil {
+		t.Fatal(err)
+	}
+	a.SetUplink("eth0")
+	p, err := a.Plan(ctx, twoSSIDs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Apply(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if a.bridgeOf("eth0.20") != "br-v20" {
+		t.Fatalf("eth0 as the uplink: eth0.20 in %q", a.bridgeOf("eth0.20"))
+	}
+	a.SetUplink("eth1")
+	if p, err = a.Plan(ctx, twoSSIDs()); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Apply(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if a.netdevExists("eth0.20") || a.bridgeOf("eth1.20") != "br-v20" || a.bridgeOf("eth0.40") != "br-v40" {
+		t.Errorf("uplink back on eth1: eth0.20 exists %v, eth1.20 in %q, eth0.40 in %q", a.netdevExists("eth0.20"), a.bridgeOf("eth1.20"), a.bridgeOf("eth0.40"))
 	}
 }

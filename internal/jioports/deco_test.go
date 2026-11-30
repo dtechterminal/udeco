@@ -107,3 +107,46 @@ func TestDecoManagerApply(t *testing.T) {
 		t.Errorf("locked port 1 changed: %q ops %v", b2.br["eth0"], b2.ops)
 	}
 }
+
+// devSetter records SetPortDevs.
+type devSetter struct {
+	*decoBridger
+	devs []string
+}
+
+func (d *devSetter) SetPortDevs(devs []string) { d.devs = devs }
+
+// The uplink moving onto port 1 while it is on a VLAN puts it back in the
+// LAN bridge (Apply, and Restore from the loss watchdog, which OffLAN
+// lists it for); a port the loop guard holds out is not moved; Prepare
+// names exactly the tagged devices the ports want.
+func TestDecoUplinkBackHeldAndDevs(t *testing.T) {
+	ctx := context.Background()
+	b := &devSetter{decoBridger: newDecoBridger()}
+	up, held := "eth1", false
+	m := New(Options{B: b, Layout: Deco("eth0", "eth1"), Unlocked: []int{1}, Uplink: func() string { return up },
+		Held: func(dev string) bool { return held && dev == "eth0" }})
+	m.Apply(ctx, want(map[int]PortWant{1: {Native: 30, Tagged: []int{40, 50}}}))
+	if b.br["eth0"] != "br-v30" || len(b.devs) != 2 || b.devs[0] != "eth0.40" || b.devs[1] != "eth0.50" {
+		t.Fatalf("eth0 %q devs %v", b.br["eth0"], b.devs)
+	}
+	up = "eth0"
+	if off := m.OffLAN(); len(off) != 1 || off[0] != 1 {
+		t.Errorf("OffLAN %v with the uplink on a VLAN", off)
+	}
+	r := m.Restore(ctx)
+	if b.br["eth0"] != "br-lan" || r.Failed[1] != nil {
+		t.Fatalf("Restore: eth0 %q failed %v", b.br["eth0"], r.Failed)
+	}
+	b.br["eth0"] = "br-v30"
+	m.Apply(ctx, want(map[int]PortWant{1: {Native: 30}}))
+	if b.br["eth0"] != "br-lan" || len(b.devs) != 0 {
+		t.Fatalf("Apply: the uplink eth0 in %q, devs %v", b.br["eth0"], b.devs)
+	}
+	up, held = "eth1", true
+	b.br["eth0"], b.ops = "", nil
+	m.Apply(ctx, want(map[int]PortWant{1: {Native: 30}}))
+	if b.br["eth0"] != "" || len(b.ops) != 0 || len(m.OffLAN()) != 0 {
+		t.Errorf("held port moved: %q ops %v OffLAN %v", b.br["eth0"], b.ops, m.OffLAN())
+	}
+}

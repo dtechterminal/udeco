@@ -579,10 +579,14 @@ Review fixes to the rescue SSH, the boot watchdog and the event log:
   port into br-v<vid> beside the uplink's <uplink>.<vid>, a tagged VLAN
   adds <port>.<vid>, disabled takes it out of every bridge, and each change
   is reverted unless an inform reaches the controller within
-  `ports_confirm_s`. The uplink is never changed, nor a port while the
-  agent tracks it as the uplink. The Wi-Fi plan keeps the ports' VLAN
-  bridges and puts a port back in br-lan before it deletes one (an apply,
-  the hand-back). The radios match the Deco as well as the U6-Lite does
+  `ports_confirm_s`. The uplink is never changed: a port the agent tracks
+  as the uplink gets no setting, and is put back in br-lan if the uplink
+  moved onto it while it was on a VLAN. A port the loop guard holds out
+  of br-lan is left alone, and the loop guard ignores ports outside
+  br-lan. The Wi-Fi plan keeps the ports' VLAN bridges and the tagged
+  devices they want (any other <port>.<vid> is removed, as one made while
+  that port was briefly the uplink), and puts a port back in br-lan
+  before it deletes a bridge (an apply, the hand-back). The radios match the Deco as well as the U6-Lite does
   (2x2, 20/25 dBm). The X20 has no 160 MHz: its driver refuses `bw_cap`
   0xf and every 160 MHz chanspec (checked on Bedroom).
 - **No standing "upgrade available" in the Network app.** On udeco
