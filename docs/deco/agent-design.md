@@ -536,7 +536,7 @@ claimed until the agent restarts (steering itself stops: it needs takeover). Whe
 of the takeover features had been tested on a unit. That status is as of that date: the current one is each feature's
 row in the README's tables, and each feature document has its live test.
 
-**Deviations from this document.** (1) `model` other than UAL6 is rejected. (2) Observe mode does not run
+**Deviations from this document.** (1) `model` other than UAL6 or U6MP (U6-Mesh-Pro, for UniFi to show the second Ethernet port) is rejected. (2) Observe mode does not run
 scans, LED or kicks (§3.5 lists them as actions; observe changes nothing). (3) Takeover with `apply=false`
 still stops TP-Link's services (decosys for real) but bcmwifi is a dry run. (4) Supervision restarts are
 recorded on ramfs, so the crash-loop count resets at reboot; the forced-observe marker does not (build 2: it

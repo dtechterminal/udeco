@@ -56,7 +56,7 @@ func (a *agent) logModelHeld() {
 		return
 	}
 	a.event(fmt.Sprintf("MODEL NOT CHANGED IN UNIFI: this unit is adopted as %s and the controller keeps that model; the config says %s. "+
-		"Port VLANs are off until it is adopted again: Forget the AP in UniFi, adopt it again (the pending entry must show %s), then restart the agent",
+		"Its ports and port VLANs follow the old model until it is adopted again: Forget the AP in UniFi, adopt it again (the pending entry must show %s), then restart the agent",
 		a.modelHeld, a.cfg.Model, a.cfg.Model))
 }
 

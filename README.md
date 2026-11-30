@@ -240,6 +240,11 @@ You need root SSH on each unit; how to get it is out of scope here.
    ```
 
    Unknown keys are an error, so a typo can't silently flip a safety switch.
+   `model` is `UAL6` (U6-Lite, the default) or `U6MP` (U6-Mesh-Pro). UniFi
+   draws a device's Ethernet ports from its model, and only the Mesh Pro
+   has two, so set `U6MP` to see the Deco's second port (link, speed, wired
+   clients). It has no per-port VLAN. The controller takes the model at
+   adoption only: after changing it, Forget the AP and adopt it again.
    With `"takeover": false` the agent only reports to UniFi and changes
    nothing. With `"apply": false` it logs its plans without applying them.
    `log` is `syslog` (the default) or `stderr`.

@@ -165,10 +165,11 @@ func nonAXIEEEModes(band string) int64 { return inform.U7PG2.Radios[band].IEEEMo
 // The model codes cmd/udeco-ap reports (catalog.json has their entries).
 const (
 	ModelUAL6  = "UAL6"  // U6-Lite: what a Deco X20 is reported as
+	ModelU6MP  = "U6MP"  // U6-Mesh-Pro: a Deco X20 shown with its two Ethernet ports
 	ModelU7LT  = "U7LT"  // UAP-AC-Lite: a JCOW414 without its LAN ports
 	ModelUHDIW = "UHDIW" // UAP-IW-HD: a JCOW414 with its LAN ports
-	// DecoAgentModel is the one model a Deco is reported as, the agent's
-	// default: its capability words (above) are chosen for that hardware.
+	// DecoAgentModel is the model a Deco is reported as by default: its
+	// capability words (above) are chosen for that hardware.
 	DecoAgentModel = ModelUAL6
 	// DefaultModel is what the controller-side tools (cmd/udeco, upstream's uow)
 	// report an AP as unless told otherwise: the one model with fully
@@ -370,10 +371,23 @@ var jcow414MaxTx = map[string]int{"ng": 20, "na": 23}
 // layout (JCOW414) takes its MaxTxDBm from here.
 func JCOW414MaxTx(band string) int { return jcow414MaxTx[band] }
 
+// DecoAgentModels are the models a Deco may be reported as ("model" in
+// its config). UniFi draws a device's Ethernet ports from its model
+// (uidb numberOfPorts): the U6-Lite has one, so the Deco's second port
+// shows only as a U6-Mesh-Pro, the one 802.11ax, 2x2, two-port UAP
+// without switch features (no per-port VLAN). The controller takes the
+// model at adoption only (cmd/udeco-ap adoptmodel.go).
+var DecoAgentModels = map[string]bool{ModelUAL6: true, ModelU6MP: true}
+
+// decoMaxTx is the Deco X20's transmit power claimed (dBm) on band: the
+// U6-Lite's catalogue maximum, what the hardware is known to do, whichever
+// model it is reported as (the U6-Mesh-Pro's catalogue says 22 and 26).
+var decoMaxTx = map[string]int{"ng": 20, "na": 25}
+
 // DecoAgentProfileWith is DecoAgentProfile with the optional features f.
 func DecoAgentProfileWith(m Model, heAX map[string]bool, f DecoAgentFeatures) (inform.Profile, bool) {
 	jcow := JCOW414Models[m.Code]
-	if m.Code != DecoAgentModel && !jcow {
+	if !DecoAgentModels[m.Code] && !jcow {
 		return inform.Profile{}, false
 	}
 	p := inform.Profile{Model: m.Code, Display: m.Display, Version: m.Version,
@@ -415,6 +429,9 @@ func DecoAgentProfileWith(m Model, heAX map[string]bool, f DecoAgentFeatures) (i
 		rp := inform.RadioProfile{NSS: r.NSS, MinTx: r.MinTx, MaxTx: r.MaxTx, Is11ac: r.Band == "na",
 			RadioCaps: RadioCapsMIMO(r.NSS)}
 		if hw := jcow414MaxTx[r.Band]; jcow && hw > 0 && rp.MaxTx > hw {
+			rp.MaxTx = hw
+		}
+		if hw := decoMaxTx[r.Band]; !jcow && hw > 0 && rp.MaxTx > hw {
 			rp.MaxTx = hw
 		}
 		rp.HasDFS = f.DFS && r.Band == "na"

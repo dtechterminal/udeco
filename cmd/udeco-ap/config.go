@@ -31,7 +31,7 @@ const DefaultConfigPath = unit.DecoDir + "/" + unit.ConfigFile
 type Config struct {
 	InformURL string `json:"inform_url"` // http://<controller>:8080/inform (IPv4 host)
 	ConsoleIP string `json:"console_ip"` // the only address allowed to SSH-adopt on SSHDPort
-	Model     string `json:"model"`      // models.DecoAgentModel on a Deco (the default); a models.JCOW414Models code on platform jio-mtk
+	Model     string `json:"model"`      // a models.DecoAgentModels code on a Deco (models.DecoAgentModel by default); a models.JCOW414Models code on platform jio-mtk
 	SSHDPort  int    `json:"sshd_port"`  // SSH-adopt responder (default decosys.DefaultSSHDPort; 22 on udeco firmware); never 22 (the unit's real dropbear) but on udeco firmware
 	Takeover  bool   `json:"takeover"`   // false = observe: inform only, nothing on the unit changes
 	Apply     bool   `json:"apply"`      // takeover: apply the controller's Wi-Fi (false = plans logged only)
@@ -602,8 +602,9 @@ func (c *Config) validate() error {
 	c.Model = strings.ToUpper(c.Model)
 	switch c.Platform {
 	case "":
-		if c.Model != models.DecoAgentModel {
-			return fmt.Errorf("config: model %q: only %s is supported (its capability words are chosen for this hardware)", c.Model, models.DecoAgentModel)
+		if !models.DecoAgentModels[c.Model] {
+			return fmt.Errorf("config: model %q: a Deco is reported as %s (U6-Lite, the default) or %s (U6-Mesh-Pro, which UniFi shows with two Ethernet ports)",
+				c.Model, models.ModelUAL6, models.ModelU6MP)
 		}
 	case PlatformJio:
 		if !models.JCOW414Models[c.Model] {

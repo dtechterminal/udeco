@@ -49,6 +49,7 @@ import (
 	"github.com/dtechterminal/udeco/internal/decosys"
 	"github.com/dtechterminal/udeco/internal/jioports"
 	"github.com/dtechterminal/udeco/internal/lldp"
+	"github.com/dtechterminal/udeco/internal/models"
 	"github.com/dtechterminal/udeco/internal/unit"
 )
 
@@ -474,9 +475,13 @@ func (a *agent) uplinkFields(f map[string]any, s *apstate.Snapshot, ports map[st
 	f["uplink"] = "eth0"
 	f["has_eth1"] = false
 	delete(f, "port_table")
+	numPort := 1
 	if rows := decoPortTable(s, ports, t.uplink); len(rows) > 0 && !a.cfg.jio() {
 		f["port_table"] = rows
 		f["has_eth1"] = len(rows) > 1
+		if a.cfg != nil && a.cfg.Model == models.ModelU6MP {
+			numPort = len(rows) // a two-port model: UniFi draws both
+		}
 	}
 	if gw != "" {
 		f["gateway_mac"] = gw
@@ -493,13 +498,13 @@ func (a *agent) uplinkFields(f map[string]any, s *apstate.Snapshot, ports map[st
 		// has none. ip/netmask are extra to the real row but kept.
 		f["if_table"] = []map[string]any{{
 			"name": "eth0", "mac": s.MAC, "ip": s.IP, "netmask": s.Netmask, "up": p.Up,
-			"speed": speed, "full_duplex": p.Up && p.FullDuplex, "num_port": 1,
+			"speed": speed, "full_duplex": p.Up && p.FullDuplex, "num_port": numPort,
 			"rx_bytes": p.RxBytes, "tx_bytes": p.TxBytes, "rx_packets": p.RxPkts, "tx_packets": p.TxPkts,
 			"rx_errors": p.RxErrors, "tx_errors": p.TxErrors, "rx_dropped": p.RxDropped, "tx_dropped": p.TxDropped,
 			"rx_multicast": p.RxMulticast,
 		}}
 	} else if it, ok := f["if_table"].([]map[string]any); ok && len(it) > 0 {
-		it[0]["num_port"] = 1
+		it[0]["num_port"] = numPort
 		for _, k := range []string{"signal", "rssi", "is_mesh_v3"} {
 			delete(it[0], k)
 		}

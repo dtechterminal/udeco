@@ -193,3 +193,18 @@ func TestJioPortsConfig(t *testing.T) {
 		t.Errorf("ports_unlocked accepted on the Deco")
 	}
 }
+
+// A Deco may be reported as U6MP (UniFi shows its two Ethernet ports);
+// UAL6 stays the default and any other model is refused.
+func TestDecoModelConfig(t *testing.T) {
+	base := `{"inform_url":"http://192.168.0.1:8080/inform","console_ip":"192.168.0.1"`
+	for in, want := range map[string]string{`}`: models.ModelUAL6, `,"model":"u6mp"}`: models.ModelU6MP, `,"model":"UAL6"}`: models.ModelUAL6} {
+		c, err := parseConfig([]byte(base + in))
+		if err != nil || c.Model != want {
+			t.Errorf("%s: model %q, %v (want %s)", in, c.Model, err, want)
+		}
+	}
+	if _, err := parseConfig([]byte(base + `,"model":"U6IW"}`)); err == nil {
+		t.Error("U6IW accepted on a Deco")
+	}
+}

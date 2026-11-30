@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/dtechterminal/udeco/internal/apstate"
+	"github.com/dtechterminal/udeco/internal/models"
 )
 
 // The Deco's eth0 row has the wired U6 Pro's key set (docs/reference/u6pro):
@@ -154,5 +155,25 @@ func TestDecoPortTable(t *testing.T) {
 	}
 	if rows := decoPortTable(s, map[string]apstate.Port{"eth1": ports["eth1"]}, "eth1"); len(rows) != 1 || rows[0]["is_uplink"] != true {
 		t.Errorf("one port: %v", rows)
+	}
+}
+
+// Reported as a U6-Mesh-Pro, the if_table row counts both ports (UniFi
+// draws two); as a U6-Lite it stays one.
+func TestUplinkFieldsU6MPNumPort(t *testing.T) {
+	ports := map[string]apstate.Port{
+		"eth0": {Name: "eth0", Up: true, Speed: 1000, BridgePort: 1},
+		"eth1": {Name: "eth1", Up: false, BridgePort: 2},
+	}
+	s := &apstate.Snapshot{MAC: "b0:a7:b9:59:26:fc", IP: "192.168.0.232"}
+	for model, want := range map[string]int{models.ModelUAL6: 1, models.ModelU6MP: 2} {
+		a := &agent{topo: newTopology(), cfg: &Config{Model: model}}
+		a.topo.uplink = "eth0"
+		f := map[string]any{}
+		a.uplinkFields(f, s, ports, "")
+		it, _ := f["if_table"].([]map[string]any)
+		if len(it) != 1 || it[0]["num_port"] != want || len(f["port_table"].([]map[string]any)) != 2 || f["has_eth1"] != true {
+			t.Errorf("%s: if_table %v has_eth1 %v", model, f["if_table"], f["has_eth1"])
+		}
 	}
 }

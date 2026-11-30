@@ -131,7 +131,7 @@ func TestDesiredFromCarriesEveryField(t *testing.T) {
 func TestConfigModelErrorTexts(t *testing.T) {
 	base := `"inform_url":"http://192.168.0.1:8080/inform","console_ip":"192.168.0.1"`
 	for js, want := range map[string]string{
-		`{` + base + `,"model":"U7PG2"}`: `config: model "U7PG2": only UAL6 is supported (its capability words are chosen for this hardware)`,
+		`{` + base + `,"model":"U7PG2"}`: `config: model "U7PG2": a Deco is reported as UAL6 (U6-Lite, the default) or U6MP (U6-Mesh-Pro, which UniFi shows with two Ethernet ports)`,
 		`{` + base + `,"platform":"jio-mtk"}`: `config: model "UAL6": platform jio-mtk is reported as U7LT (UAP-AC-Lite) or UHDIW (UAP-IW-HD, with its LAN ports): ` +
 			`set "model": "U7LT" or "UHDIW"`,
 		`{` + base + `,"platform":"jio-mtk","model":"U7LT","ports_unlocked":[1]}`: `config: ports_unlocked needs model UHDIW (the only model reported with LAN ports)`,

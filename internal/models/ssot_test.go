@@ -12,12 +12,15 @@ import (
 // The model codes named in agent.go are catalogue entries, and the agent's
 // profile exists for exactly them.
 func TestAgentModelCodes(t *testing.T) {
-	agent := map[string]bool{DecoAgentModel: true}
+	agent := map[string]bool{}
+	for code := range DecoAgentModels {
+		agent[code] = true
+	}
 	for code := range JCOW414Models {
 		agent[code] = true
 	}
-	if len(agent) != 3 || !agent[ModelUAL6] || !agent[ModelU7LT] || !agent[ModelUHDIW] {
-		t.Errorf("agent models %v, want %s, %s and %s", agent, ModelUAL6, ModelU7LT, ModelUHDIW)
+	if len(agent) != 4 || !agent[ModelUAL6] || !agent[ModelU6MP] || !agent[ModelU7LT] || !agent[ModelUHDIW] || !DecoAgentModels[DecoAgentModel] {
+		t.Errorf("agent models %v, want %s, %s, %s and %s", agent, ModelUAL6, ModelU6MP, ModelU7LT, ModelUHDIW)
 	}
 	for _, m := range All() {
 		if _, ok := DecoAgentProfile(m, nil); ok != agent[m.Code] {
