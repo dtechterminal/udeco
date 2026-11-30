@@ -545,7 +545,14 @@ Review fixes to the rescue SSH, the boot watchdog and the event log:
   the watchdog's `-rescue-sshd` wrote its "listening" line to `events.log`
   again (up to 240 an hour). A server now writes its state only when it
   differs from what the last one on that port noted this boot
-  (`/tmp/udeco/rescue-sshd.noted.<port>`).
+  (`/tmp/udeco/rescue-sshd.noted.<port>`). The watchdog's own "ended"
+  event is written again only after a server has run for an hour, so one
+  that dies every other pass is one line, not ~120 an hour.
+- **One rescue port for the watchdog, the server and the agent.** A quoted
+  `rescue_port` (`"2023"`) or a mistyped other key (`"platform": 1`) made
+  the watchdog open and report a port the server, which fell back to 2022,
+  did not serve. Number keys are now read as bare whole numbers only, and
+  the server decodes each key on its own.
 - **No event lost between writers.** The agent, a `-rescue-sshd` and the
   watchdog each rewrote `events.log` through one shared `events.log.tmp`,
   so one could drop another's line or rename a half-written file. Each now
@@ -557,7 +564,27 @@ Review fixes to the rescue SSH, the boot watchdog and the event log:
 - **The watchdog's DHCP address has an owner.** Its one-shot lease, which
   nothing renews, is recorded in `/tmp/udeco/lease.json.held` when the
   agent holds no lease, so the agent's client removes it at its first bind
-  when the new lease is another address.
+  when the new lease is another address, also when the file appears while
+  the client runs without a lease.
+- **A new lease in the old one's subnet stays on br-lan.** The Deco's
+  kernel has `promote_secondaries=0`: deleting an address takes every
+  later address in its network with its mask. The client's bind adds the
+  new lease and then deletes the old, so a lease moving within the /24
+  (after a NAK, or an inherited lease file) left br-lan without IPv4 until
+  the next renew. The agent now sets `promote_secondaries=1` on br-lan (and
+  `all`, `default`) at each client start, and the client puts the new
+  lease straight back if a delete took it anyway.
+- **The address watch puts back only the client's current lease.** On
+  udeco firmware, removing a forbidden address could put back a lease the
+  client had just replaced, which then stayed for good: the re-add matched
+  any containing prefix (a /22 around a /24). It now re-adds only a true
+  kernel secondary (same network, same mask) that is still the client's
+  address, which the client publishes before it deletes the old one.
+- **A new kind of DHCP client end is always an event.** The 3-an-hour cap
+  counted every distinct reason text, and br-lan rebuilds carry ifindex
+  numbers, so after a few rebuilds a panic reached only the RAM log.
+  Reasons now compare by kind (numbers ignored); a kind not seen in the
+  hour is written once even with the cap reached.
 - **Back-off sessions stay under the keys.** A rescue session opened during
   a crash-loop back-off went on in the agent with nothing reading the keys
   for it: a key taken out did not end it, and the updater did not see it.
@@ -565,17 +592,25 @@ Review fixes to the rescue SSH, the boot watchdog and the event log:
   1 h after the wait at the latest.
 - **Silent connections cannot lock the owner out.** A client holding every
   rescue slot without logging in kept the owner's key out. A connection now
-  has 10 s to log in, and with every slot taken the oldest one not logged in
-  is closed for the new one.
+  has 10 s to log in. With every slot taken, a connection not logged in is
+  closed for the new one, drawn at random from the source that holds the
+  most of them, so a host that reconnects every dropped connection at once
+  evicts its own and not the owner's handshake (oldest-first eviction let
+  it reach the owner's within a few reconnects).
 - **A keys file read error is not "no keys".** An I/O error reading
-  `rescue_authorized_keys` closed the listener until the file changed. The
-  keys now stay, and the file is read again on every pass.
+  `rescue_authorized_keys` closed the listener until the file changed. Keys
+  are now kept per file: an unreadable file keeps what it last gave (none
+  on a fresh server) and is read again on every pass, and every readable
+  file still counts, so an unreadable `/tp_data` copy no longer drops the
+  image's key.
 
 **Built:** tested in code: the watchdog's `port()`, `llcidr` and config
 choice against the agent's (stock and the generated `udeco-rescue`), the
 held file, the event writers' lock, a restarted server's events, a keys
-read failure, the back-off session's key removal and cap, and pre-login
-eviction. Not yet run on a unit.
+read failure with two key files, the back-off session's key removal and
+cap, pre-login eviction against a reconnecting host, a flapping server,
+quoted and mistyped config keys, the kernel's secondary rule, and end
+events by kind. Not yet run on a unit.
 
 ## v0.3.8 (2026-11-29)
 

@@ -557,7 +557,7 @@ func (c *Client) bind(ctx context.Context, l *Lease) {
 	c.setCur(l)
 	if changed {
 		if old != nil {
-			if err := c.o.Link.DelAddr(ctx, old.CIDR()); err != nil {
+			if err := c.delKeeping(ctx, old.CIDR(), l); err != nil {
 				c.o.Logf("dhcpc: %s: removing the old lease %s: %v", c.o.Dev, old.CIDR(), err)
 			}
 		}
@@ -587,13 +587,47 @@ func (c *Client) bind(ctx context.Context, l *Lease) {
 	// unbind's (the boot watchdog's one-shot DHCP, heldFile): nothing
 	// renews it and nothing would record it once the file goes
 	if h := c.held(); h != nil && h.CIDR() != l.CIDR() && (old == nil || h.CIDR() != old.CIDR()) {
-		if err := c.o.Link.DelAddr(ctx, h.CIDR()); err != nil {
+		if err := c.delKeeping(ctx, h.CIDR(), l); err != nil {
 			c.o.Logf("dhcpc: %s: removing the held %s: %v", c.o.Dev, h.CIDR(), err)
 		} else {
 			c.o.Logf("dhcpc: %s: removed the held %s (bound %s)", c.o.Dev, h.CIDR(), l.CIDR())
 		}
 	}
 	c.dropHeld()
+}
+
+// delKeeping deletes gone and keeps the lease l on the interface. An
+// address in gone's network with gone's mask is the kernel's secondary
+// of it, and with promote_secondaries=0 (the Deco's default; the agent
+// sets 1, but a br-lan netifd made anew starts at 0 until the next run)
+// the delete takes it too: l goes straight back on, so the interface is
+// not left without its lease until the next renew (I1).
+func (c *Client) delKeeping(ctx context.Context, gone string, l *Lease) error {
+	err := c.o.Link.DelAddr(ctx, gone)
+	if err != nil || !sameSubnet(gone, l.CIDR()) {
+		return err
+	}
+	switch aerr := c.o.Link.AddAddr(ctx, l.CIDR()); {
+	case aerr == nil:
+		c.o.Logf("dhcpc: %s: %s went with %s as its secondary: put back", c.o.Dev, l.CIDR(), gone)
+	case !addrExists(aerr):
+		c.o.Logf("dhcpc: %s: putting back %s (gone with %s): %v", c.o.Dev, l.CIDR(), gone, aerr)
+	}
+	return nil
+}
+
+// sameSubnet: CIDRs a and b have the same network and mask length, the
+// kernel's test for holding the later one as a secondary of the earlier.
+func sameSubnet(a, b string) bool {
+	_, na, err := net.ParseCIDR(a)
+	if err != nil {
+		return false
+	}
+	_, nb, err := net.ParseCIDR(b)
+	if err != nil {
+		return false
+	}
+	return na.String() == nb.String()
 }
 
 // unbind gives up the current lease: the fallback goes on first, then

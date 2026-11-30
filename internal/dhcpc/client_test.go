@@ -164,6 +164,10 @@ type fakeLink struct {
 	empty []string // ops that left it without IPv4 after it had one
 	route string
 	onDel func(cidr string) // called before a delete
+	// secondaries: a delete of a primary takes its secondaries with it
+	// (same network and mask, added after it), as the kernel does with
+	// promote_secondaries=0, the Deco's setting
+	secondaries bool
 }
 
 func (l *fakeLink) AddAddr(_ context.Context, cidr string) error {
@@ -190,10 +194,18 @@ func (l *fakeLink) DelAddr(_ context.Context, cidr string) error {
 		return fmt.Errorf("RTNETLINK answers: Cannot assign requested address")
 	}
 	l.addrs = slices.Delete(l.addrs, i, i+1)
+	if l.secondaries && isPrimary(l.addrs[:i], cidr) {
+		l.addrs = slices.DeleteFunc(l.addrs, func(a string) bool { return sameSubnet(a, cidr) })
+	}
 	if l.had && len(l.addrs) == 0 {
 		l.empty = append(l.empty, "del "+cidr)
 	}
 	return nil
+}
+
+// isPrimary: no address before cidr shares its network and mask.
+func isPrimary(before []string, cidr string) bool {
+	return !slices.ContainsFunc(before, func(a string) bool { return sameSubnet(a, cidr) })
 }
 
 func (l *fakeLink) EnsureDefault(_ context.Context, gw string) error {
@@ -480,6 +492,36 @@ func TestInheritedLease(t *testing.T) {
 	if _, ops, _ := link.state(); slices.Contains(ops, "add "+testLL) {
 		t.Errorf("fallback while the inherited address was on: %v", ops)
 	}
+}
+
+// The Deco's kernel (promote_secondaries=0) drops a new lease in the
+// old one's subnet with the old one's delete: bind puts it back, so the
+// interface never ends up with only the old lease's absence (I1).
+func TestNewLeaseInSubnetSurvivesOldDelete(t *testing.T) {
+	srv := newFakeServer()
+	srv.offers = []net.IP{net.IPv4(192, 168, 0, 99)}
+	prev := filepath.Join(t.TempDir(), "lease.json")
+	old := &Lease{IP: net.IPv4(192, 168, 0, 50).To4(), Mask: net.CIDRMask(24, 32), Duration: time.Hour, Obtained: time.Now()}
+	if err := WriteLeaseFile(prev, old); err != nil {
+		t.Fatal(err)
+	}
+	link := &fakeLink{addrs: []string{"192.168.0.50/24"}, had: true, secondaries: true}
+	h := start(t, srv, func(o *Options) { o.LeaseFile = prev; o.Link = link; o.FallbackAfter = time.Hour })
+	h.link = link
+	h.until(2*time.Second, "the new lease kept", func() bool { return h.has("192.168.0.99/24") && !h.has("192.168.0.50/24") })
+	_, ops, empty := link.state()
+	if i := slices.Index(ops, "del 192.168.0.50/24"); i < 0 || !slices.Contains(ops[i+1:], "add 192.168.0.99/24") {
+		t.Errorf("ops %v: the new lease must go back on right after the old one's delete", ops)
+	}
+	// the instant between the kernel's drop and the re-add is the only
+	// gap; it is the kernel's (promote_secondaries=0), which the agent
+	// sets to 1 (promoteSecondaries), and it must be that one delete only
+	if !slices.Equal(empty, []string{"del 192.168.0.50/24"}) {
+		t.Errorf("no IPv4 after %v", empty)
+	}
+	link.mu.Lock()
+	link.empty = nil
+	link.mu.Unlock()
 }
 
 // A lease file an earlier run left whose address is no longer on the

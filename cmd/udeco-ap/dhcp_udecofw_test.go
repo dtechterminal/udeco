@@ -6,6 +6,8 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -154,5 +156,32 @@ func TestDHCPEndClass(t *testing.T) {
 		if dhcpEndClass(c[0]) == dhcpEndClass(c[1]) {
 			t.Errorf("%q and %q: one class", c[0], c[1])
 		}
+	}
+}
+
+// The agent sets promote_secondaries on all, default and br-lan where
+// it is 0 (the Deco's kernel), leaves a 1 alone, and skips a missing
+// entry quietly.
+func TestPromoteSecondaries(t *testing.T) {
+	conf := t.TempDir()
+	for d, v := range map[string]string{"all": "0\n", "default": "1\n", "br-lan": "0\n"} {
+		if err := os.MkdirAll(filepath.Join(conf, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(conf, d, "promote_secondaries"), []byte(v), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var logs []string
+	logf := func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }
+	promoteSecondaries(conf, "br-lan", logf)
+	for _, d := range []string{"all", "default", "br-lan"} {
+		if b, _ := os.ReadFile(filepath.Join(conf, d, "promote_secondaries")); strings.TrimSpace(string(b)) != "1" {
+			t.Errorf("%s: %q, want 1", d, b)
+		}
+	}
+	promoteSecondaries(filepath.Join(conf, "none"), "br-lan", logf)
+	if len(logs) > 0 {
+		t.Errorf("logged %v", logs)
 	}
 }

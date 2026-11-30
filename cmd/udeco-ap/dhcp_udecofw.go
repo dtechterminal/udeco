@@ -35,6 +35,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -180,6 +181,29 @@ func (a *agent) dhcpSupervise(ctx context.Context) {
 	}
 }
 
+// promoteSecondaries sets promote_secondaries on all, default (a br-lan
+// netifd makes anew) and dev. The Deco's kernel has 0: deleting an
+// address takes every later one in its network with its mask (its
+// secondaries), so the client's bind, which adds the new lease before it
+// deletes the old, would lose a new lease in the old one's subnet until
+// the next renew. With 1 the kernel promotes it instead. dhcpc puts it
+// back after the delete as well (delKeeping), for a dev this has not
+// reached yet. It runs at each run's start, as a br-lan made anew ends
+// the run. Failures are logged; a missing tree (no /proc here) is not.
+func promoteSecondaries(conf, dev string, logf func(string, ...any)) {
+	for _, d := range []string{"all", "default", dev} {
+		p := filepath.Join(conf, d, "promote_secondaries")
+		if b, err := os.ReadFile(p); err == nil && strings.TrimSpace(string(b)) == "1" {
+			continue
+		} else if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err := os.WriteFile(p, []byte("1\n"), 0o644); err != nil {
+			logf("dhcp: %s=1: %v (a new lease in the old one's subnet relies on dhcpc putting it back)", p, err)
+		}
+	}
+}
+
 // dhcpRun is one run of the DHCP client: why it did not start or why it
 // ended, and whether it ran. A panic in the client ends this run, not the
 // agent.
@@ -196,6 +220,7 @@ func (a *agent) dhcpRun(ctx context.Context) (why string, ran bool) {
 	if err != nil {
 		return fmt.Sprintf("%s: %v (no DHCP client yet)", ctlDev, err), false
 	}
+	promoteSecondaries(a.dev("/proc/sys/net/ipv4/conf"), ctlDev, a.logf)
 	conn, err := dhcpOpen(ctlDev, ifi.HardwareAddr)
 	if err != nil {
 		return fmt.Sprintf("%v (no DHCP client yet)", err), false
