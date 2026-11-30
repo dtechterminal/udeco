@@ -116,16 +116,18 @@ func TestAddrWatchDeletesAlias(t *testing.T) {
 	}
 }
 
-// If deleting the alias took the lease with it, the lease is re-added.
+// If deleting the alias took the lease with it, the lease is re-added
+// (the lease went on after the alias, in its network with its mask
+// length: the kernel made it the alias's secondary).
 func TestAddrWatchReaddsLease(t *testing.T) {
 	_, r, m := watchUnit(t)
-	r.on(addrShow, ipLine("192.168.0.1/22")+ipLine("192.168.0.205/24"), nil)
+	r.on(addrShow, ipLine("192.168.0.1/24")+ipLine("192.168.0.205/24"), nil)
 	r.on(addrShow, "", nil)
 	if _, err := m.Enforce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	diff(t, r.take(), []string{addrShow, qdiscShow, logreadCmd,
-		ipBin + " addr del 192.168.0.1/22 dev br-lan", addrShow,
+		ipBin + " addr del 192.168.0.1/24 dev br-lan", addrShow,
 		ipBin + " addr add 192.168.0.205/24 brd + dev br-lan"})
 }
 

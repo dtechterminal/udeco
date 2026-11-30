@@ -163,6 +163,7 @@ type fakeLink struct {
 	had   bool
 	empty []string // ops that left it without IPv4 after it had one
 	route string
+	onDel func(cidr string) // called before a delete
 }
 
 func (l *fakeLink) AddAddr(_ context.Context, cidr string) error {
@@ -180,6 +181,9 @@ func (l *fakeLink) AddAddr(_ context.Context, cidr string) error {
 func (l *fakeLink) DelAddr(_ context.Context, cidr string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.onDel != nil {
+		l.onDel(cidr)
+	}
 	l.ops = append(l.ops, "del "+cidr)
 	i := slices.Index(l.addrs, cidr)
 	if i < 0 {
@@ -215,6 +219,7 @@ type harness struct {
 	t      *testing.T
 	srv    *fakeServer
 	link   *fakeLink
+	c      *Client
 	lease  string
 	cancel context.CancelFunc
 	done   chan error
@@ -256,6 +261,7 @@ func start(t *testing.T, srv *fakeServer, tune func(*Options)) *harness {
 	h.cancel = cancel
 	go srv.serve(ctx, conn)
 	c := New(o)
+	h.c = c
 	go func() { h.done <- c.Run(ctx) }()
 	t.Cleanup(func() {
 		cancel()
@@ -558,6 +564,42 @@ func TestNoLinkLocal(t *testing.T) {
 	}
 	if ia, id := slices.Index(ops, "add 192.168.0.77/24"), slices.Index(ops, "del 192.168.0.23/24"); ia < 0 || id < ia {
 		t.Errorf("ops %v: the refused lease must stay until the new one is on", ops)
+	}
+}
+
+// Addr reports a new lease before the old one goes, and no lease before a
+// lost one's address goes: decosys never puts back an address the client
+// is taking off (watch.go leaseBack).
+func TestAddrReportedBeforeDelete(t *testing.T) {
+	for _, ll := range []string{"", testLL} {
+		srv := newFakeServer()
+		srv.lease = 1
+		srv.offers = []net.IP{net.IPv4(192, 168, 0, 23), net.IPv4(192, 168, 0, 77)}
+		h := start(t, srv, func(o *Options) { o.LinkLocal = ll; o.FallbackAfter = 50 * time.Millisecond })
+		h.until(2*time.Second, "the lease", func() bool {
+			a, _ := h.c.Addr()
+			return a == "192.168.0.23/24" && h.has("192.168.0.23/24")
+		})
+		var at []string // Addr at each delete of 192.168.0.23/24
+		h.link.mu.Lock()
+		h.link.onDel = func(cidr string) {
+			if cidr == "192.168.0.23/24" {
+				a, _ := h.c.Addr()
+				at = append(at, a)
+			}
+		}
+		h.link.mu.Unlock()
+		srv.set(func(s *fakeServer) { s.nakRenew = true })
+		h.until(4*time.Second, "the new lease", func() bool { return h.has("192.168.0.77/24") && !h.has("192.168.0.23/24") })
+		h.link.mu.Lock()
+		got := slices.Clone(at)
+		h.link.mu.Unlock()
+		if len(got) == 0 || slices.Contains(got, "192.168.0.23/24") {
+			t.Errorf("LinkLocal %q: Addr at the old lease's delete %q, want another", ll, got)
+		}
+		if a, ok := h.c.Addr(); !ok || a != "192.168.0.77/24" {
+			t.Errorf("LinkLocal %q: Addr %q", ll, a)
+		}
 	}
 }
 

@@ -515,8 +515,14 @@ func TestFirmwareStartDHCP(t *testing.T) {
 	if conn(0) != nil {
 		t.Fatal("the agent's DHCP client ran beside netifd's udhcpc")
 	}
+	if a, ok := h.a.dhcpAddr(); ok {
+		t.Errorf("decosys's DHCPAddr %q with no client run", a)
+	}
 	os.RemoveAll(filepath.Join(h.root, "proc/812")) // smartipd stays in the image: no matter
 	waitSent(0)
+	if a, ok := h.a.dhcpAddr(); !ok || a != "" {
+		t.Errorf("decosys's DHCPAddr %q %v, want the client's: no address", a, ok)
+	}
 	m, err := dhcpc.Parse(conn(0).sent[0])
 	if err != nil || m.Type() != dhcpc.MsgDiscover || string(m.Options[60]) != dhcpc.VendorClassUniFi {
 		t.Errorf("first message: %v %v", m, err)

@@ -100,10 +100,12 @@ func addrIP(cidr string) string {
 //     deleted (the gateway's, the controller's and TP-Link's default
 //     TPLinkDefaultIP): the agent's DHCP client owns the lease and adds a
 //     new one before it deletes the old, so an address outside LANCIDR
-//     can be the new lease. The lease is re-added after a delete only when
-//     it shares the deleted address's prefix (the kernel dropped it as a
-//     secondary); gone otherwise, the client took it off, and it is the
-//     client's to put back.
+//     can be the new lease. After a delete the client's address
+//     (Options.DHCPAddr) is put back only when the kernel took it with
+//     the deleted one, as its secondary (same network, same mask length:
+//     promote_secondaries is off), and only while it is still the
+//     client's: one the client left stays off, nothing else would ever
+//     remove it (leaseBack).
 func (m *Manager) addrSteps(ctx context.Context) ([]Step, []Finding, error) {
 	addrs, ok, err := m.lanAddrs(ctx)
 	if !ok || err != nil {
@@ -173,19 +175,15 @@ func (m *Manager) addrSteps(ctx context.Context) ([]Step, []Finding, error) {
 				}
 				m.o.Logf("decosys: ALERT: foreign address %s on %s (%s): deleting", a, m.o.LANDev, why)
 				_, err := m.o.Run.Run(ctx, cmd[0], cmd[1:]...)
+				if repl == nil && dhcpOwnsLAN {
+					return errors.Join(err, m.leaseBack(ctx, a, unit))
+				}
 				if keep == "" {
 					return err
 				}
 				// Deleting a primary can take its secondaries with it.
 				now, _, rerr := m.lanAddrs(ctx)
-				switch {
-				case rerr != nil || slices.Contains(now, keep):
-				case repl == nil && dhcpOwnsLAN && !samePrefix(a, keep):
-					// not a secondary of a: the DHCP client took it off
-					// (a new lease), and putting it back would leave a
-					// stale address no one removes
-					m.o.Logf("decosys: lease %s left %s, but not with %s (another prefix): the DHCP client's, not re-added", keep, m.o.LANDev, a)
-				default:
+				if rerr == nil && !slices.Contains(now, keep) {
 					m.o.Logf("decosys: ALERT: %s %s left %s with %s: re-adding", what, keep, m.o.LANDev, a)
 					_, aerr := m.o.Run.Run(ctx, cmd[0], "addr", "add", keep, "brd", "+", "dev", m.o.LANDev)
 					err = errors.Join(err, aerr)
@@ -213,18 +211,78 @@ const replNoPath = "/dev/null"
 // planned with it: the CIDR it left on br-lan ("" none).
 type addrRepl struct{ cidr string }
 
-// samePrefix: one of the CIDRs a and b holds the other's address (a
-// delete of a can take b with it only then, as its secondary).
-func samePrefix(a, b string) bool {
-	ia, na, err := net.ParseCIDR(a)
+// leaseBackTries bounds leaseBack's rounds: each one after the first
+// follows the DHCP client to a new lease.
+const leaseBackTries = 3
+
+// leaseBack puts the DHCP client's address back on LANDev after addrSteps
+// deleted a (udeco firmware). With promote_secondaries off (the kernel's
+// default; udeco firmware does not set it, and an X20 reads 0 for all,
+// default and br-lan) deleting a primary deletes its secondaries: the
+// addresses added after it in its network with its mask length. The
+// client's address can be one. It is put back only when it is such a
+// secondary of a (a network that merely holds it, 192.168.0.1/22 around a
+// /24 lease, is not) and is still the client's (Options.DHCPAddr; unit's
+// without it): the client reports a new lease before it deletes the old
+// one, and an old lease put back after the client took it off would stay
+// for good, since on udeco firmware nothing deletes a non-forbidden
+// address but the client, which deletes only its own. The client is read
+// before br-lan, so an address it reports and br-lan lacks was gone
+// after the client added it. Should the client move on while its old
+// lease goes back, that comes off again and the new one is looked at.
+func (m *Manager) leaseBack(ctx context.Context, a, unit string) error {
+	cur := func() string {
+		if m.o.DHCPAddr != nil {
+			if c, ok := m.o.DHCPAddr(); ok {
+				return c
+			}
+		}
+		return unit
+	}
+	ip := m.bin("ip")
+	var errs []error
+	for range leaseBackTries {
+		keep := cur()
+		if keep == "" {
+			break
+		}
+		now, _, err := m.lanAddrs(ctx)
+		if err != nil || slices.Contains(now, keep) {
+			return errors.Join(append(errs, err)...)
+		}
+		if !kernelSecondary(a, keep) {
+			m.o.Logf("decosys: lease %s is not on %s, but was no secondary of %s: the DHCP client's to put back, not re-added", keep, m.o.LANDev, a)
+			break
+		}
+		m.o.Logf("decosys: ALERT: lease %s left %s with %s: re-adding", keep, m.o.LANDev, a)
+		if _, err := m.o.Run.Run(ctx, ip, "addr", "add", keep, "brd", "+", "dev", m.o.LANDev); err != nil {
+			return errors.Join(append(errs, err)...)
+		}
+		if cur() == keep {
+			break
+		}
+		// the client left keep meanwhile; its delete may have come first
+		m.o.Logf("decosys: %s is no longer the DHCP client's lease: taking it off again", keep)
+		if _, err := m.o.Run.Run(ctx, ip, "addr", "del", keep, "dev", m.o.LANDev); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// kernelSecondary: deleting a takes b with it when a is a primary and b
+// its secondary, which the kernel makes of an address in a's network with
+// a's mask length (not merely one a's network holds).
+func kernelSecondary(a, b string) bool {
+	_, na, err := net.ParseCIDR(a)
 	if err != nil {
 		return false
 	}
-	ib, nb, err := net.ParseCIDR(b)
+	_, nb, err := net.ParseCIDR(b)
 	if err != nil {
 		return false
 	}
-	return na.Contains(ib) || nb.Contains(ia)
+	return na.IP.Equal(nb.IP) && slices.Equal(na.Mask, nb.Mask)
 }
 
 // TPLinkDefaultIP is TP-Link's lan default (netifd's 192.168.0.1/22, B5)

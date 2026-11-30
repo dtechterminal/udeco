@@ -27,6 +27,7 @@ import (
 	"github.com/dtechterminal/udeco/internal/bcmwifi"
 	"github.com/dtechterminal/udeco/internal/decosys"
 	"github.com/dtechterminal/udeco/internal/device"
+	"github.com/dtechterminal/udeco/internal/dhcpc"
 	"github.com/dtechterminal/udeco/internal/ftpeer"
 	"github.com/dtechterminal/udeco/internal/inform"
 	"github.com/dtechterminal/udeco/internal/jioports"
@@ -271,6 +272,9 @@ type agent struct {
 	// has one, or nothing watches it). udeco firmware's link-local guard
 	// keeps it (dhcp_udecofw.go); the rescue reads it (rescue.go).
 	lanNoRoutable atomic.Pointer[time.Time]
+	// dhcp: udeco firmware's DHCP client of the latest run (nil: none
+	// yet; dhcp_udecofw.go), for decosys's DHCPAddr (dhcpAddr)
+	dhcp atomic.Pointer[dhcpc.Client]
 	// pin: the controller's {IP, MAC} (ctlid.go; loop goroutine writes,
 	// worker and topology read); ctlHost: the inform host of the last
 	// inform (loop goroutine -> worker); pinNoted: "no neighbour entry"
@@ -608,6 +612,20 @@ func (a *agent) run(parent context.Context) error {
 	return parent.Err()
 }
 
+// dhcpAddr is decosys's DHCPAddr: the address udeco firmware's DHCP
+// client keeps on br-lan. ok is false while no client has run (always on
+// stock firmware), and while the latest run's client has not yet read
+// what the one before left (dhcpc Client.Addr): decosys then goes by
+// UnitIP. A run that ended leaves its address, so its client's last one
+// counts until the next run's client takes over.
+func (a *agent) dhcpAddr() (string, bool) {
+	c := a.dhcp.Load()
+	if c == nil {
+		return "", false
+	}
+	return c.Addr()
+}
+
 // phase1 builds decosys and installs the inbound fence (R5) before the
 // gate opens; nothing else changes in phase 1. The unit has not been read
 // yet, so decosys knows no LAN: the fence drops TP-Link's management ports
@@ -616,7 +634,7 @@ func (a *agent) run(parent context.Context) error {
 func (a *agent) phase1(ctx context.Context) {
 	a.sys = a.o.newSys(decosys.Options{Root: a.o.root, Run: a.o.run, ControllerIP: a.cfg.controllerIP(),
 		ConsoleIP: a.cfg.ConsoleIP, SSHDPort: a.cfg.SSHDPort, MgmtSources: a.cfg.MgmtSources, Logf: a.logf,
-		LoopGuardFile: a.loopGuardDevPath()})
+		LoopGuardFile: a.loopGuardDevPath(), DHCPAddr: a.dhcpAddr})
 	// the reset-button wrapper before anything that can stall (decosys
 	// button.go; the launcher installs the same one at boot)
 	if !a.cfg.jio() {

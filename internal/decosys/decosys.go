@@ -80,6 +80,13 @@ type Options struct {
 	// is empty, or not on LANDev at the time, only an address equal to
 	// GatewayIP or ControllerIP is deleted.
 	UnitIP string
+	// DHCPAddr is, on udeco firmware, the address (CIDR) the agent's DHCP
+	// client keeps on LANDev ("" none; dhcpc Client.Addr); ok is false
+	// while no client has run. The client reports a new lease before it
+	// deletes the old one, so an address it does not report is not put
+	// back on LANDev (watch.go leaseBack). Nil, or ok false: UnitIP's
+	// address stands for it. Unused on stock firmware.
+	DHCPAddr func() (cidr string, ok bool)
 	// MgmtSources are the only sources (IPv4/IPv6 addresses or CIDRs) allowed
 	// to reach SSH :22 once set (R5). Empty means: accept :22 from LANCIDR
 	// and never drop :22, so the user cannot be locked out by default.

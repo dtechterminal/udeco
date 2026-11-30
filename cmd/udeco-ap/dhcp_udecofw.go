@@ -216,6 +216,7 @@ func (a *agent) dhcpRun(ctx context.Context) (why string, ran bool) {
 			return decosys.ForbiddenUnitAddr(ip.String(), tplinkDefaultIP, ctl)
 		},
 		Logf: a.logf})
+	a.dhcp.Store(c)
 	a.logf("dhcp: the agent's DHCP client runs on %s (ifindex %d, lease in %s; the link-local guard keeps the fallback)", ctlDev,
 		ifi.Index, filepath.Join(a.o.runDir, discovery.LeaseFile))
 	// The socket is bound to br-lan's ifindex. netifd deleting and making

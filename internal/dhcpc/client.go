@@ -45,6 +45,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/dtechterminal/udeco/internal/atomicfile"
@@ -136,7 +137,9 @@ func (l *Lease) CIDR() string {
 type Client struct {
 	o   Options
 	cur *Lease // the lease whose address is on the interface (nil none)
-	ll  bool   // LinkLocal is on (put there by this client)
+	// addr: cur's CIDR ("" none), for Addr; set with cur (setCur)
+	addr atomic.Pointer[string]
+	ll   bool // LinkLocal is on (put there by this client)
 	// lost: when the client last had no lease (start, a lost lease): the
 	// fallback counts from here
 	lost time.Time
@@ -195,11 +198,14 @@ func (c *Client) Run(ctx context.Context) error {
 	c.lost = c.o.Now()
 	var prefer net.IP
 	if l := c.inherited(); l != nil {
-		c.cur, prefer = l, l.IP
+		c.setCur(l)
+		prefer = l.IP
 		c.o.Logf("dhcpc: %s: %s from an earlier run; asking for it again", c.o.Dev, l.CIDR())
 	} else if l := c.held(); l != nil {
-		c.cur = l
+		c.setCur(l)
 		c.o.Logf("dhcpc: %s: %s, an earlier run's lost lease, stays on until a new lease replaces it", c.o.Dev, l.CIDR())
+	} else {
+		c.setCur(nil)
 	}
 	for {
 		l, err := c.acquire(ctx, prefer)
@@ -220,6 +226,32 @@ func (c *Client) Run(ctx context.Context) error {
 }
 
 func (c *Client) now() time.Time { return c.o.Now() }
+
+// Addr is the CIDR of the address the client keeps on the interface: its
+// lease, or a lost lease's that stays (unbind); "" none. ok is false
+// until Run has read what an earlier run left (the client does not know
+// yet). Other goroutines may call it. A new lease is reported once its
+// address is added and before the old one is deleted (bind), so an
+// address the client no longer reports is one it is taking off or took
+// off: decosys, which puts back a lease the kernel dropped with an
+// address it deleted (watch.go leaseBack), never puts back one the client
+// left.
+func (c *Client) Addr() (cidr string, ok bool) {
+	if p := c.addr.Load(); p != nil {
+		return *p, true
+	}
+	return "", false
+}
+
+// setCur makes l the current lease (nil none), for Addr too.
+func (c *Client) setCur(l *Lease) {
+	c.cur = l
+	cidr := ""
+	if l != nil {
+		cidr = l.CIDR()
+	}
+	c.addr.Store(&cidr)
+}
 
 // forbidden: an address the unit must not hold, for a reply m offered.
 func (c *Client) forbidden(ip net.IP, m *Message) string {
@@ -521,6 +553,8 @@ func (c *Client) bind(ctx context.Context, l *Lease) {
 	case err == nil && !changed:
 		c.o.Logf("dhcpc: %s: %s was not on the interface: restored (lease from %s)", c.o.Dev, l.CIDR(), l.Server)
 	}
+	// l is the lease (Addr) before old goes
+	c.setCur(l)
 	if changed {
 		if old != nil {
 			if err := c.o.Link.DelAddr(ctx, old.CIDR()); err != nil {
@@ -529,7 +563,6 @@ func (c *Client) bind(ctx context.Context, l *Lease) {
 		}
 		c.o.Logf("dhcpc: %s: bound %s from %s (lease %s, router %v, option 43 %s)", c.o.Dev, l.CIDR(), l.Server, l.Duration, l.Router, hex.EncodeToString(l.Opt43))
 	}
-	c.cur = l
 	if c.ll {
 		// "Cannot assign requested address": someone else took it off
 		err := c.o.Link.DelAddr(ctx, c.o.LinkLocal)
@@ -600,10 +633,12 @@ func (c *Client) unbind(ctx context.Context) {
 		c.o.Logf("dhcpc: %s: %s stays on until a new lease replaces it (no fallback address on)", c.o.Dev, c.cur.CIDR())
 		return
 	}
-	if err := c.o.Link.DelAddr(ctx, c.cur.CIDR()); err != nil {
-		c.o.Logf("dhcpc: %s: removing %s: %v", c.o.Dev, c.cur.CIDR(), err)
+	// no lease (Addr) before the address goes
+	old := c.cur
+	c.setCur(nil)
+	if err := c.o.Link.DelAddr(ctx, old.CIDR()); err != nil {
+		c.o.Logf("dhcpc: %s: removing %s: %v", c.o.Dev, old.CIDR(), err)
 	}
-	c.cur = nil
 }
 
 // inherited is the lease an earlier run of this boot left in the lease
