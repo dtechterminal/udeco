@@ -517,9 +517,13 @@ CI runs every test suite:
   code was offered the older release. A local build
   (`tools/deco-fw/ci-build.sh` or `build.sh` without `--version`) takes
   the same version from `tools/deco-fw/dev-version.sh`, numbered by the
-  commits since the tag; its `git describe` default had the same two
-  faults (`v0.3.9-rc.3-2-g<hash>` above rc.4, `v0.3.8-2-g<hash>` below
-  v0.3.8).
+  commits since the tag, with `.dirty` for uncommitted changes; its
+  `git describe` default had the same two faults (`v0.3.9-rc.3-2-g<hash>`
+  above rc.4, `v0.3.8-2-g<hash>` below v0.3.8). Outside a git checkout
+  (a source tarball) or in a shallow clone with no tag, `dev-version.sh`
+  fails rather than give `v0.0.1-0.dev.N`, which sorts below every
+  release: `ci-build.sh` stops, and `build.sh` writes `unknown`, to which
+  the updater takes no update.
 
 **Built:** `TestCIRunsEveryTestSuite` and `TestCIDevVersionOrder` (the
 version step's own script, against `internal/fwbundle`'s order) hold

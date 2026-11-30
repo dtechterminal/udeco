@@ -211,7 +211,18 @@ func TestCIDevVersionOrder(t *testing.T) {
 	root := repotest.Root(t)
 	script := ciRun(t, ciJob(t, "firmware"), "version")
 	bin := t.TempDir()
-	git := "#!/bin/sh\ncase $1 in\ndescribe) [ -n \"$FAKE_TAG\" ] || exit 128; echo \"$FAKE_TAG\" ;;\nrev-list) echo 3 ;;\nlog) echo 2026-11-30T00:00:00Z ;;\nesac\n"
+	// FAKE_NOGIT: not a checkout (every command fails); FAKE_SHALLOW: a
+	// shallow clone; FAKE_DIRTY: uncommitted changes
+	git := `#!/bin/sh
+[ -z "$FAKE_NOGIT" ] || exit 128
+case $1 in
+rev-parse) [ "$2" != --is-shallow-repository ] || echo "${FAKE_SHALLOW:-false}" ;;
+describe) [ -n "$FAKE_TAG" ] || exit 128; echo "$FAKE_TAG" ;;
+rev-list) echo 3 ;;
+diff) [ -z "$FAKE_DIRTY" ] ;;
+log) echo 2026-11-30T00:00:00Z ;;
+esac
+`
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(git), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -247,16 +258,20 @@ func TestCIDevVersionOrder(t *testing.T) {
 		return ""
 	}
 	// local: dev-version.sh as ci-build.sh and build.sh run it
-	local := func(tag string) string {
-		t.Helper()
+	devVersion := func(tag string, more ...string) (string, error) {
 		cmd := exec.Command(sh, "tools/deco-fw/dev-version.sh")
 		cmd.Dir = root
-		cmd.Env = env(tag)
+		cmd.Env = env(tag, more...)
 		b, err := cmd.Output()
+		return strings.TrimSpace(string(b)), err
+	}
+	local := func(tag string, more ...string) string {
+		t.Helper()
+		v, err := devVersion(tag, more...)
 		if err != nil {
-			t.Fatalf("dev-version.sh (tag %q): %v", tag, err)
+			t.Fatalf("dev-version.sh (tag %q, %q): %v", tag, more, err)
 		}
-		return parse("dev-version.sh", tag, strings.TrimSpace(string(b)))
+		return parse("dev-version.sh", tag, v)
 	}
 	if v := version("v0.3.9-rc.4", "tag", "v0.3.9-rc.3"); v != "v0.3.9-rc.4" {
 		t.Errorf("a tag's version is %s, want the tag v0.3.9-rc.4", v)
@@ -285,6 +300,30 @@ func TestCIDevVersionOrder(t *testing.T) {
 	}
 	if v := local("v0.3.9-rc.3"); v != "v0.3.9-rc.3.dev.3" {
 		t.Errorf("a local build 3 commits after v0.3.9-rc.3 is %s, want v0.3.9-rc.3.dev.3", v)
+	}
+	// uncommitted changes: not the commit's build, still below the next tag
+	dirty := local("v0.3.9-rc.3", "FAKE_DIRTY=1")
+	if dirty != "v0.3.9-rc.3.dev.3.dirty" {
+		t.Errorf("a local build from a dirty tree is %s, want v0.3.9-rc.3.dev.3.dirty", dirty)
+	}
+	if n, err := fwbundle.CompareVersions(dirty, "v0.3.9-rc.3.dev.3"); err != nil || n <= 0 {
+		t.Errorf("%s does not sort above the clean v0.3.9-rc.3.dev.3 (%d, %v)", dirty, n, err)
+	}
+	if n, err := fwbundle.CompareVersions(dirty, "v0.3.9-rc.4"); err != nil || n >= 0 {
+		t.Errorf("%s does not sort below v0.3.9-rc.4 (%d, %v)", dirty, n, err)
+	}
+	if v := local("", "FAKE_SHALLOW=false"); v != "v0.0.1-0.dev.3" {
+		t.Errorf("a full clone with no tag yet is %s, want v0.0.1-0.dev.3", v)
+	}
+	// no tag to be had there: v0.0.1-0.dev.N would sort below every
+	// release, so a unit on it would be offered each as an upgrade
+	for _, more := range [][]string{{"FAKE_NOGIT=1"}, {"FAKE_SHALLOW=true"}} {
+		if v, err := devVersion("", more...); err == nil {
+			t.Errorf("dev-version.sh with %q (a tarball, a shallow clone): %s, want a failure", more, v)
+		}
+	}
+	if v, err := devVersion("v0.3.9-rc.3", "FAKE_SHALLOW=true"); err != nil || v != "v0.3.9-rc.3.dev.3" {
+		t.Errorf("a shallow clone with the tag in reach: %q, %v; want v0.3.9-rc.3.dev.3", v, err)
 	}
 	// with no --version, the image scripts take dev-version.sh's
 	def := regexp.MustCompile(`(?m)^\[ -n "\$version" \] \|\| version=\$\((cd "\$REPO" && )?sh "\$HERE/dev-version\.sh"`)

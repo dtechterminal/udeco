@@ -273,12 +273,12 @@ As built (`tools/deco-fw/`, `firmware/deco-x20/strip.txt`):
 
 ## 12. Acceptance tests (bench unit first)
 
-None of these has been run: no bench unit has been flashed yet. Each is to be run before any unit in service gets an image.
+None of these has been run: no bench unit has been flashed yet. Only rc.2 has run on a unit (Bedroom, a unit in service, section 3.1), before any of them. Each is to be run before another unit in service gets an image.
 
 | Test | Pass when |
 |---|---|
 | Pull power 20× at random points | It comes back every time with link, a lease and an inform within 3 min. |
-| DHCP blocked for the unit, then let through (the agent's own client holds the lease from rc.3, section 3.1) | A lease within 60 s of boot; blocked, `169.254.x.y` on after 60 s and the rescue open on 2022 and 2023 by 315 s; let through, the lease back, the link-local address off and the 2023 server drained. |
+| DHCP blocked for the unit, then let through (the agent's own client holds the lease from rc.3, section 3.1) | A lease within 60 s of boot; blocked, counted from the agent's first reading without a routable IPv4 (not from boot), `169.254.x.y` on after 60 s and the rescue open on 2022 and 2023 by 315 s; let through, the lease back, the link-local address off and the 2023 server drained. |
 | Agent binary replaced by `exit 1` | The boot completes (done_boot), the PHYs are up, there's an IPv4, and rescue SSH answers through the boot watchdog. |
 | Boot script that sleeps 900 s | Rescue opens by 315 s and the PHYs are up. One auto-reboot happens, no more than 2 per hour. |
 | Controller off for 24 h | Clients keep being served throughout, rescue opens at 600 s, and it reconnects and closes 10 min after the controller returns. No hand-back is possible: the code isn't in the build. |

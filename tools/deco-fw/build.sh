@@ -41,7 +41,8 @@
 #   --config FILE       the agent's default config, /etc/udeco/udeco-ap.json
 #                       (a JSON object; /tp_data/udeco/udeco-ap.json wins)
 #   --version V         the version in /etc/udeco/build (default:
-#                       dev-version.sh's, the last tag's dev version)
+#                       dev-version.sh's, the last tag's dev version;
+#                       unknown outside a git checkout)
 #   --commit C          the commit in /etc/udeco/build (default: git rev-parse HEAD)
 #   --layout pad|unmap  how the squashfs fills its UBI volume (deco_fw_tool.py;
 #                       pad, the default, keeps every stock LEB mapped)
@@ -304,7 +305,8 @@ EOF
 		chmod 600 "$root/etc/dropbear/authorized_keys"
 	fi
 fi
-[ -n "$version" ] || version=$(cd "$REPO" && sh "$HERE/dev-version.sh" 2>/dev/null) || version=unknown
+# unknown (outside a git checkout): the updater takes no update to it
+[ -n "$version" ] || version=$(cd "$REPO" && sh "$HERE/dev-version.sh") || version=unknown
 [ -n "$commit" ] || commit=$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)
 case "$version$commit" in *[!A-Za-z0-9._+-]*) die "--version/--commit: letters, digits and ._+- only" ;; esac
 {
