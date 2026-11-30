@@ -940,8 +940,8 @@ func TestRescueLinkLocalPort(t *testing.T) {
 
 // A rescue server that ends at once (here: its port is taken) is one
 // event with its log's tail; it is started again on every pass without
-// another line on flash, until one keeps running. Its next end is an
-// event again.
+// another line on flash, until one has run KEPT s (an hour). Its next
+// end is an event again.
 func TestRescueServerEndsOnce(t *testing.T) {
 	u := newRescueUnit(t)
 	u.uptime(700)
@@ -967,10 +967,11 @@ exit 1
 			t.Errorf("pass %d: %d end events:\n%s", i, ended(), u.events())
 		}
 	}
-	if !strings.Contains(u.events(), "bind: address already in use (started again on every pass, logged no more)\n") {
+	if !strings.Contains(u.events(), "bind: address already in use (started again on every pass, logged no more until one runs 3600s)\n") {
 		t.Errorf("no log tail in events.log:\n%s", u.events())
 	}
-	// one that keeps running: started quietly, the mark gone next pass
+	// one that keeps running: started quietly, the mark kept while it has
+	// run less than KEPT s, gone once it has run that long
 	writeExec(t, bin, live)
 	waitGone(t, strings.TrimSpace(u.file("tmp/udeco/rescue-sshd.pid")), 3*time.Second)
 	before := u.events()
@@ -978,9 +979,16 @@ exit 1
 	if u.events() != before {
 		t.Errorf("a restart written to flash:\n%s", u.events())
 	}
+	mark := filepath.Join(u.a, "rescue-sshd.failed")
+	u.uptime(700 + 3599)
 	u.tick()
-	if _, err := os.Stat(filepath.Join(u.a, "rescue-sshd.failed")); err == nil {
-		t.Error("the mark stays with a server running")
+	if _, err := os.Stat(mark); err != nil {
+		t.Error("the mark gone before the server ran KEPT s")
+	}
+	u.uptime(700 + 3600)
+	u.tick()
+	if _, err := os.Stat(mark); err == nil {
+		t.Error("the mark stays with a server running KEPT s")
 	}
 	// it ends: an event again
 	writeExec(t, bin, dies)
@@ -989,6 +997,41 @@ exit 1
 	u.tick()
 	if ended() != 2 {
 		t.Errorf("%d end events, want 2:\n%s", ended(), u.events())
+	}
+}
+
+// A rescue server that survives a pass and then ends, again and again, is
+// one event too: a pass that finds it alive does not count as one that
+// keeps running until it has run KEPT s.
+func TestRescueServerFlapsOnce(t *testing.T) {
+	u := newRescueUnit(t)
+	up := 700
+	u.uptime(up)
+	ended := func() int { return strings.Count(u.events(), "on tcp 2022 ended: ") }
+	pass := func() {
+		up += 15
+		u.uptime(up)
+		u.tick()
+	}
+	u.tick()
+	for i := 0; i < 6; i++ {
+		pass() // alive
+		killPidFile(filepath.Join(u.a, "rescue-sshd.pid"))
+		waitGone(t, strings.TrimSpace(u.file("tmp/udeco/rescue-sshd.pid")), 3*time.Second)
+		pass() // ended: started again
+		if ended() != 1 {
+			t.Fatalf("round %d: %d end events, want 1:\n%s", i, ended(), u.events())
+		}
+	}
+	// one that has kept running: its end is an event again
+	up += 3600
+	u.uptime(up)
+	u.tick()
+	killPidFile(filepath.Join(u.a, "rescue-sshd.pid"))
+	waitGone(t, strings.TrimSpace(u.file("tmp/udeco/rescue-sshd.pid")), 3*time.Second)
+	pass()
+	if ended() != 2 {
+		t.Errorf("%d end events after one kept running, want 2:\n%s", ended(), u.events())
 	}
 }
 

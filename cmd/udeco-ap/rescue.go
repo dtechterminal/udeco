@@ -52,6 +52,7 @@ package main
 // file (rescueSSHDUntrack), so the watch starts a server that listens.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -448,20 +449,53 @@ func rescueSSHDConfig(path string, logf func(string, ...any)) *Config {
 	logf("udeco-ap -rescue-sshd: %v: serving with rescue_port alone", err)
 	cfg = defaultConfig()
 	b, rerr := os.ReadFile(path)
-	if rerr == nil {
-		var raw struct {
-			RescuePort int    `json:"rescue_port"`
-			SSHDPort   int    `json:"sshd_port"`
-			Platform   string `json:"platform"`
-		}
-		if json.Unmarshal(b, &raw) == nil {
-			cfg.Platform = raw.Platform
-			if raw.RescuePort > 0 && raw.RescuePort <= 65535 && raw.RescuePort != 22 && raw.RescuePort != raw.SSHDPort {
-				cfg.RescuePort = raw.RescuePort
-			}
-		}
+	if rerr != nil {
+		return cfg
+	}
+	// each key on its own: another key of the wrong type must not cost
+	// rescue_port, and a number key quoted or not a whole number counts as
+	// absent, as deploy/rescue.sh's cfgnum reads it
+	keys := rawKeys(b)
+	var p string
+	if json.Unmarshal(keys["platform"], &p) == nil {
+		cfg.Platform = p
+	}
+	var rescue, sshd int
+	if json.Unmarshal(keys["rescue_port"], &rescue) != nil {
+		rescue = 0
+	}
+	if json.Unmarshal(keys["sshd_port"], &sshd) != nil {
+		sshd = 0
+	}
+	if rescue > 0 && rescue <= 65535 && rescue != 22 && rescue != sshd {
+		cfg.RescuePort = rescue
 	}
 	return cfg
+}
+
+// rawKeys is the top-level keys of a JSON object, each value raw, as far
+// as the JSON reads: a key given again wins, and a config cut short or
+// broken keeps the keys ahead of the break (deploy/rescue.sh reads them
+// with sed, whatever follows).
+func rawKeys(b []byte) map[string]json.RawMessage {
+	keys := map[string]json.RawMessage{}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return keys
+	}
+	for dec.More() {
+		t, err := dec.Token()
+		k, ok := t.(string)
+		if err != nil || !ok {
+			break
+		}
+		var v json.RawMessage
+		if dec.Decode(&v) != nil {
+			break
+		}
+		keys[k] = v
+	}
+	return keys
 }
 
 // rescueSSHD is `udeco-ap -rescue-sshd`: the rescue SSH alone, until

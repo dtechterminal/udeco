@@ -325,13 +325,15 @@ it only past that hour and a minute (`DRAIN`). A server that a SIGTERM from else
 new one that listens instead of keeping the drained one. `deploy/deco-ap.sh` stops and waits for the agents
 only, never the watchdog's server, which may carry the deploy's own session. Its link-local port is 2023, or the next one up
 that is neither `rescue_port` nor `sshd_port`; a server it started that ended since is one event with its
-log's tail, then started again quietly on every pass until one keeps running: a server writes its
+log's tail, then started again quietly on every pass until one has run an hour (`KEPT`, from
+`/tmp/udeco/rescue-sshd.since`; one alive for a pass that dies again is no new line): a server writes its
 listener's state to `events.log` only when it differs from what the last server on that port noted this
 boot (`/tmp/udeco/rescue-sshd.noted.<port>`, which the watchdog removes when the rescue closes). The
 watchdog reads the config the agent reads: `/tp_data/udeco/udeco-ap.json`, else on udeco firmware the
 image's `/etc/udeco/udeco-ap.json` (`/etc/init.d/udeco` passes it then), and starts the server with that
 `-config`; its `rescue_port` is the one the server serves (22 or an explicit `sshd_port` give 2022, as
-`-rescue-sshd` takes them). On udeco firmware the crash-loop back-off serves the same server while it
+`-rescue-sshd` takes them; each read on its own, a quoted or non-integer one counting as absent, so another
+key of the wrong type, which the agent refuses, does not cost the port). On udeco firmware the crash-loop back-off serves the same server while it
 waits; a session opened then goes on in the agent that starts after it, still under the keys files (a key
 taken out ends it), counted by the updater's "no rescue session" gate, and ended 1 h after the wait at the
 latest. `events.log` has up to three writers (the agent, a `-rescue-sshd`, the watchdog): each appends

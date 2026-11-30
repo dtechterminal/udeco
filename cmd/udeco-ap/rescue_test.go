@@ -695,6 +695,16 @@ func TestRescueSSHDConfig(t *testing.T) {
 	if c := rescueSSHDConfig(p, t.Logf); c.rescuePort() != 2200 {
 		t.Errorf("port %d", c.rescuePort())
 	}
+	// another key of the wrong type, sshd_port quoted: rescue_port stays
+	os.WriteFile(p, []byte(`{"platform": 1, "rescue_port": 2200, "sshd_port": "2200"}`), 0o600)
+	if c := rescueSSHDConfig(p, t.Logf); c.rescuePort() != 2200 {
+		t.Errorf("mistyped keys beside it: port %d", c.rescuePort())
+	}
+	// a quoted rescue_port is absent, as the agent refuses it
+	os.WriteFile(p, []byte(`{"rescue_port": "2200"}`), 0o600)
+	if c := rescueSSHDConfig(p, t.Logf); c.rescuePort() != defaultRescuePort {
+		t.Errorf("quoted: port %d", c.rescuePort())
+	}
 	os.WriteFile(p, []byte(`{"rescue_port": 22, "x": 1}`), 0o600)
 	if c := rescueSSHDConfig(p, t.Logf); c.rescuePort() != defaultRescuePort {
 		t.Errorf("port 22 taken: %d", c.rescuePort())

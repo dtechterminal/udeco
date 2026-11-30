@@ -63,10 +63,11 @@
 #     rescue opening;
 #   - a server it started on the port it wants that has ended since is one
 #     line in $D/events.log with its log's tail ($A/rescue-sshd.log), then
-#     started again quietly on every pass until one keeps running (the
-#     server writes its listener's state to the event log only when it
-#     differs from the one an earlier server on that port noted,
-#     $A/rescue-sshd.noted.<port>; a close forgets them).
+#     started again quietly on every pass until one has run KEPT s (3600):
+#     a server that keeps dying, however long each one lives, is at most a
+#     line an hour on flash. The server writes its listener's state to the
+#     event log only when it differs from the one an earlier server on that
+#     port noted ($A/rescue-sshd.noted.<port>; a close forgets them).
 # Stopping a rescue server (the port it wants changed: the agent stopped or
 # started; or the rescue closed) drains it: SIGTERM closes its listener at
 # once, the watch forgets it ($A/rescue-sshd.draining), its log moves to
@@ -104,6 +105,7 @@ BR=br-lan
 PORT=2022 # rescue_port's default (cmd/udeco-ap config.go)
 LLPORT=2023 # the link-local rescue beside a running agent (the next port up when rescue_port or sshd_port is 2023)
 DRAIN=3660  # a stopped rescue server still running this long is killed (cmd/udeco-ap rescueSSHDDrainMax and a minute)
+KEPT=3600   # a rescue server running this long has kept running: its next end is an event again
 STALL=300
 SILENT=180
 NOADDR=300 # br-lan without a routable IPv4 this long (cmd/udeco-ap rescueNoAddr)
@@ -171,11 +173,21 @@ conf() {
 	[ -f $C ] || [ ! -f $IMAGE_CONF ] || C=$IMAGE_CONF
 }
 
-# cfg KEY: the value of a number or string key of the agent's config, by
-# sed alone (no JSON parser on the unit)
+# cfg KEY: the value of a word-like key of the agent's config, quoted or
+# not, by sed alone (no JSON parser on the unit)
 cfg() {
 	conf
 	sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\{0,1\}\([A-Za-z0-9_]*\).*/\1/p" $C 2>/dev/null | head -n 1
+}
+
+# cfgnum KEY: the value of a number key, empty unless it is a bare whole
+# number (a quoted one, 2023.0 or 2e3 the agent refuses, and the rescue
+# server takes as absent: cmd/udeco-ap rescueSSHDConfig). The key's last
+# value wins, as in the server's JSON decoding.
+cfgnum() {
+	conf
+	sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*//p" $C 2>/dev/null | tail -n 1 |
+		sed -n 's/^\(-\{0,1\}[0-9][0-9]*\)\([^0-9.eE].*\)\{0,1\}$/\1/p'
 }
 
 # cfgstr KEY: the value of a string key of the agent's config, as it is
@@ -206,10 +218,10 @@ others() {
 # rescueSSHDConfig): 1-65535, never 22 nor an explicit sshd_port (the
 # agent refuses that config, the server serves PORT); else PORT
 port() {
-	p=$(cfg rescue_port)
+	p=$(cfgnum rescue_port)
 	case $p in '' | 0* | *[!0-9]*) p=$PORT ;; esac
 	[ ${#p} -le 5 ] && [ "$p" -le 65535 ] || p=$PORT
-	[ "$p" != 22 ] && [ "$p" != "$(cfg sshd_port)" ] || p=$PORT
+	[ "$p" != 22 ] && [ "$p" != "$(cfgnum sshd_port)" ] || p=$PORT
 	echo $p
 }
 
@@ -218,7 +230,7 @@ port() {
 # server refuses those, cmd/udeco-ap rescueSSHD; an absent sshd_port's
 # defaults, 22 and 2222, never meet it)
 llport() {
-	r=$(port) s=$(cfg sshd_port) p=$LLPORT
+	r=$(port) s=$(cfgnum sshd_port) p=$LLPORT
 	while [ $p = 22 ] || [ $p = "$r" ] || [ $p = "$s" ]; do p=$((p + 1)); done
 	echo $p
 }
@@ -430,13 +442,30 @@ drained() {
 	mv $A/rescue-sshd.draining.n $A/rescue-sshd.draining
 }
 
+# kept: the end of a server that ended since an event told of one is told
+# again ($A/rescue-sshd.failed goes) only once a server has run KEPT s
+# ($A/rescue-sshd.since: its start's uptime; one an older watch started
+# counts from now). A pass that finds it alive is not enough: one that
+# ends 15-30 s after its start would be a line every other pass.
+kept() {
+	[ -e $A/rescue-sshd.failed ] && [ -n "$now" ] || return 0
+	k=$(cat $A/rescue-sshd.since 2>/dev/null)
+	case $k in '' | *[!0-9]*) k= ;; esac
+	if [ -z "$k" ] || [ "$now" -lt "$k" ]; then
+		echo $now >$A/rescue-sshd.since
+	elif [ $((now - k)) -ge $KEPT ]; then
+		rm -f $A/rescue-sshd.failed
+	fi
+}
+
 # rescue_sshd: the agent's rescue server (udeco-ap -rescue-sshd): on the
 # rescue port when no agent runs; with an agent running and br-lan without
 # a routable IPv4 (noaddr), on llport beside the agent's own, a way in over
 # link-local that nothing of the agent's state decides. A port change
 # drains the old server (its sessions stay). A server started on this
 # port that ended since is one event, with its log's tail, then started
-# again quietly on every pass until one keeps running ($A/rescue-sshd.failed).
+# again quietly on every pass until one has run KEPT s (kept,
+# $A/rescue-sshd.failed).
 rescue_sshd() {
 	want=$(port) arg=
 	if [ -n "$(agent)" ]; then
@@ -446,7 +475,7 @@ rescue_sshd() {
 	if p=$(sshd); then
 		old=$(cat $A/rescue-sshd.port 2>/dev/null || port)
 		if [ "$old" = "$want" ]; then
-			rm -f $A/rescue-sshd.failed
+			kept
 			return 0
 		fi
 		drain $p && did="$did, rescue server (pid $p) on tcp $old stopped (open sessions stay)"
@@ -457,7 +486,7 @@ rescue_sshd() {
 		again=1
 		if [ "$(cat $A/rescue-sshd.failed 2>/dev/null)" != "$want" ]; then
 			echo $want >$A/rescue-sshd.failed
-			event "rescue server (pid $(cat $A/rescue-sshd.pid)) on tcp $want ended: $(tail -n 2 $A/rescue-sshd.log 2>/dev/null | tr '\n' ' ' | cut -c 1-300)(started again on every pass, logged no more)"
+			event "rescue server (pid $(cat $A/rescue-sshd.pid)) on tcp $want ended: $(tail -n 2 $A/rescue-sshd.log 2>/dev/null | tr '\n' ' ' | cut -c 1-300)(started again on every pass, logged no more until one runs ${KEPT}s)"
 		fi
 	fi
 	mkdir -p $A
@@ -465,6 +494,7 @@ rescue_sshd() {
 	$b -rescue-sshd $arg -config $C </dev/null >$A/rescue-sshd.log 2>&1 9>&- &
 	echo $! >$A/rescue-sshd.pid
 	echo $want >$A/rescue-sshd.port
+	echo "$now" >$A/rescue-sshd.since
 	if [ -n "$again" ]; then
 		did="$did, $b -rescue-sshd started again (pid $!)"
 		return 0
@@ -512,7 +542,7 @@ tick() {
 	if [ -z "$kind" ]; then
 		[ -n "$was" ] || return 0
 		p=$(sshd) && drain $p && did=", rescue server (pid $p) stopped (open sessions stay)"
-		rm -f $A/rescue-sshd.pid $A/rescue-sshd.port $A/rescue-sshd.failed $A/rescue-sshd.noted.* $A/rescue.state
+		rm -f $A/rescue-sshd.pid $A/rescue-sshd.port $A/rescue-sshd.failed $A/rescue-sshd.since $A/rescue-sshd.noted.* $A/rescue.state
 		event "closed (was: $was)$did"
 		return 0
 	fi

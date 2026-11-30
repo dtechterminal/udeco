@@ -46,7 +46,17 @@ func TestRescueShPortAgreesWithServer(t *testing.T) {
 	for _, js := range []string{`{}`, `{"rescue_port": 2200}`, `{"rescue_port": 2200, "no_such_key": 1}`,
 		`{"rescue_port": 22}`, `{"rescue_port": 22, "x": 1}`, `{"sshd_port": 2222, "rescue_port": 2222}`, `{"rescue_port": 2222}`,
 		`{"sshd_port": 2300, "rescue_port": 2222}`, `{"rescue_port": 70000}`, `{"rescue_port": 0}`, `{"sshd_port": 2022}`,
-		`{"rescue_port": 65535}`} {
+		`{"rescue_port": 65535}`,
+		// a number key quoted or of another type, or another key of the
+		// wrong type: the server takes each number key on its own
+		`{"rescue_port": "2023"}`, `{"rescue_port": 2023, "platform": 1}`, `{"platform": 1, "rescue_port": 2023}`,
+		`{"rescue_port": 2023, "sshd_port": "2023"}`, `{"sshd_port": "2200", "rescue_port": 2200}`,
+		`{"rescue_port": 2023.0}`, `{"rescue_port": 2023e0}`, `{"rescue_port": -2023}`, `{"rescue_port": null}`,
+		`{"rescue_port": 02023}`, `{"rescue_port": 2023, "sshd_port": 2023.5}`, `{"rescue_port": true}`,
+		`{"rescue_port": 2023, "rescue_port": "2024"}`, `{"rescue_port": "2024", "rescue_port": 2023}`,
+		"{\n  \"rescue_port\": 2023,\n  \"platform\": 1\n}\n", "{\n  \"rescue_port\": \"2023\"\n}\n",
+		// cut short past the number keys (a write that did not finish)
+		`{"rescue_port": 2023, "console_ip": "10.`, `{"rescue_port": 2023`} {
 		os.WriteFile(conf, []byte(js), 0o600)
 		got := strings.TrimSpace(rescueShRun(t, env, "port"))
 		want := strconv.Itoa(rescueSSHDConfig(conf, func(string, ...any) {}).rescuePort())
