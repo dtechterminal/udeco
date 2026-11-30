@@ -38,6 +38,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -94,26 +95,43 @@ const (
 
 // dhcpEnds decides which ends of the client's runs are events: the first
 // of a streak, a change of reason, and while the same reason repeats, one
-// line per dhcpEndWindow that counts the ends logged only; never more
-// than dhcpEndEvents per dhcpEndWindow. The rest go to the log.
+// line per dhcpEndWindow that counts the ends logged only; no more than
+// dhcpEndEvents per dhcpEndWindow, except that a class of reason
+// (dhcpEndClass) not yet written in the window is written once anyway:
+// three ends of br-lan made anew must not keep the panic that follows
+// off flash. The rest go to the log.
 type dhcpEnds struct {
-	last   string    // the reason of the last end written ("": none, or news again)
+	last   string    // the class of the last end written ("": none, or news again)
 	at     time.Time // when it was written
 	window time.Time // the start of the current dhcpEndWindow
 	n      int       // ends written in it
+	seen   []string  // the classes written in it
 	quiet  int       // ends logged only since the last one written
+}
+
+// dhcpEndNumber: the parts of a reason that differ from one end of the
+// same kind to the next (ifindexes, counts, addresses in a panic).
+var dhcpEndNumber = regexp.MustCompile(`0x[0-9a-fA-F]+|[0-9]+`)
+
+// dhcpEndClass is why's class: why with its numbers taken out, so that
+// netifd making br-lan anew again and again (a new ifindex each time) is
+// one reason, not a new one per end.
+func dhcpEndClass(why string) string {
+	return dhcpEndNumber.ReplaceAllLiteralString(why, "#")
 }
 
 // note takes the end of a run (why, after lasted, at now) and returns
 // the event to write ("" none).
 func (d *dhcpEnds) note(why string, now time.Time, lasted time.Duration) string {
+	class := dhcpEndClass(why)
 	if lasted >= dhcpEndSteady {
 		d.last = ""
 	}
 	if now.Sub(d.window) >= dhcpEndWindow || now.Before(d.window) {
-		d.window, d.n = now, 0
+		d.window, d.n, d.seen = now, 0, nil
 	}
-	if d.n >= dhcpEndEvents || why == d.last && now.Sub(d.at) < dhcpEndWindow {
+	seen := slices.Contains(d.seen, class)
+	if seen && d.n >= dhcpEndEvents || class == d.last && now.Sub(d.at) < dhcpEndWindow {
 		d.quiet++
 		return ""
 	}
@@ -121,7 +139,10 @@ func (d *dhcpEnds) note(why string, now time.Time, lasted time.Duration) string 
 	if d.quiet > 0 {
 		msg += fmt.Sprintf("; %d ends since the last such event were logged only", d.quiet)
 	}
-	d.last, d.at, d.quiet = why, now, 0
+	if !seen {
+		d.seen = append(d.seen, class)
+	}
+	d.last, d.at, d.quiet = class, now, 0
 	d.n++
 	return msg
 }

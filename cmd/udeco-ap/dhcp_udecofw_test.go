@@ -5,6 +5,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -67,5 +68,91 @@ func TestDHCPEndsRateLimited(t *testing.T) {
 	}
 	if s.note(down, t0.Add(30*time.Minute), dhcpEndSteady) == "" {
 		t.Error("the end of a steady run was not written")
+	}
+}
+
+// Reasons that carry numbers (br-lan made anew: its old and new ifindex)
+// are one class: netifd rebuilding br-lan again and again is one event,
+// not one per ifindex, and does not use up the cap. A class not yet seen
+// in the window is written even when the cap is used up: three ifindex
+// ends, then a panic, all in one window, and the panic is on flash.
+func TestDHCPEndsNewClassBypassesCap(t *testing.T) {
+	t0 := time.Unix(1e9, 0)
+	every := 70 * time.Second
+	anew := func(i int) string {
+		return fmt.Sprintf("%s was made anew (ifindex %d, now %d)", ctlDev, 7+i, 8+i)
+	}
+	const panicked = "panic: runtime error: invalid memory address or nil pointer dereference"
+
+	var d dhcpEnds
+	now := t0
+	var evs []string
+	for i := range 3 {
+		now = now.Add(every)
+		if ev := d.note(anew(i), now, time.Minute); ev != "" {
+			evs = append(evs, ev)
+		}
+	}
+	now = now.Add(every)
+	if ev := d.note(panicked, now, time.Minute); !strings.Contains(ev, panicked) {
+		t.Fatalf("a panic after 3 ifindex ends in one window was not written: %q", ev)
+	}
+	if len(evs) != 1 || !strings.Contains(evs[0], anew(0)) {
+		t.Errorf("br-lan made anew 3 times: events %q, want the first only", evs)
+	}
+
+	// the cap used up by reasons that keep changing, then two classes not
+	// seen in the window: each is written once
+	var c dhcpEnds
+	now = t0
+	for i := range dhcpEndEvents {
+		now = now.Add(every)
+		if c.note(fmt.Sprintf("receive failed 5 times in a row: reason %c", 'a'+i), now, time.Minute) == "" {
+			t.Fatalf("reason %d not written", i)
+		}
+	}
+	now = now.Add(every)
+	if c.note(anew(0), now, time.Minute) == "" {
+		t.Fatal("a class not seen in the window was capped")
+	}
+	now = now.Add(every)
+	if c.note(panicked, now, time.Minute) == "" {
+		t.Fatal("a panic after the cap was used up was not written")
+	}
+	// flapping between classes already seen stays capped for the rest of
+	// the window, ifindex numbers and all
+	for i := range 40 {
+		now = now.Add(every / 2)
+		if now.Sub(t0) >= dhcpEndWindow {
+			break
+		}
+		why := panicked
+		if i%2 == 1 {
+			why = anew(i)
+		}
+		if ev := c.note(why, now, time.Minute); ev != "" {
+			t.Fatalf("end %d (%q) %s into the window, after the cap: %q", i, why, now.Sub(t0), ev)
+		}
+	}
+}
+
+func TestDHCPEndClass(t *testing.T) {
+	for _, c := range [][2]string{
+		{ctlDev + " was made anew (ifindex 7, now 8)", ctlDev + " was made anew (ifindex 12, now 130)"},
+		{"panic: runtime error: index out of range [3] with length 2", "panic: runtime error: index out of range [5] with length 1"},
+		{"panic: bad pointer 0xc000a1b2", "panic: bad pointer 0xdeadbeef"},
+	} {
+		if a, b := dhcpEndClass(c[0]), dhcpEndClass(c[1]); a != b {
+			t.Errorf("%q and %q: classes %q and %q", c[0], c[1], a, b)
+		}
+	}
+	for _, c := range [][2]string{
+		{"send failed 5 times in a row: network is down", "receive failed 5 times in a row: network is down"},
+		{"panic: runtime error: index out of range [3] with length 2", ctlDev + " was made anew (ifindex 7, now 8)"},
+		{ctlDev + " is gone (route ip+net: no such network interface)", ctlDev + " was made anew (ifindex 7, now 8)"},
+	} {
+		if dhcpEndClass(c[0]) == dhcpEndClass(c[1]) {
+			t.Errorf("%q and %q: one class", c[0], c[1])
+		}
 	}
 }
