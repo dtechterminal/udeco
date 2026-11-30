@@ -566,6 +566,12 @@ Review fixes to the rescue SSH, the boot watchdog and the event log:
   agent holds no lease, so the agent's client removes it at its first bind
   when the new lease is another address, also when the file appears while
   the client runs without a lease.
+- **A clock step does not end rescue sessions.** A Deco boots at its
+  build date, and NTP moves its clock ~14 months on once a lease comes
+  back. The session idle check compared wall-clock stamps, so every open
+  rescue session was closed as "idle for 30m0s" at that moment (rc.5 on
+  Bedroom, 2026-12-01, during a drained server's session), just when the
+  owner may be in one. It now uses the monotonic clock.
 - **A bound lease stays on br-lan.** netifd flushes br-lan's addresses and
   routes each time it sets up `lan` again without making br-lan anew; at
   boot TP-Link's switch to RE mode does that three times in the 30 s after

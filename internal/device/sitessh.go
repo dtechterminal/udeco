@@ -179,7 +179,7 @@ type siteConn struct {
 	src        string
 	console    bool
 	nc         net.Conn
-	last       atomic.Int64 // unix nanoseconds of the last traffic
+	last       atomic.Int64 // monoStamp of the last traffic
 	real       atomic.Bool  // a shell or command ran (console: the adoption deadline is lifted)
 	revoked    atomic.Bool  // the user is no longer allowed (console: no new site sessions)
 	closing    atomic.Bool
@@ -188,7 +188,22 @@ type siteConn struct {
 	procs      map[*siteProc]struct{}
 }
 
-func (c *siteConn) touch() { c.last.Store(time.Now().UnixNano()) }
+func (c *siteConn) touch() { c.last.Store(monoStamp()) }
+
+// monoBase anchors monoStamp: a time.Time read once, so that durations
+// from it use the monotonic clock.
+var monoBase = time.Now()
+
+// monoStamp is now as nanoseconds on the monotonic clock (since
+// monoBase). Wall-clock stamps (UnixNano) are wrong across a clock step:
+// a Deco boots at its build date and NTP moves it ~14 months on once a
+// lease comes back, which made every open rescue session "idle for 30m"
+// at once (rc.4/rc.5 on Bedroom, 2026-12-01), just as the owner may be
+// in one.
+func monoStamp() int64 { return int64(time.Since(monoBase)) }
+
+// sinceStamp is how long ago monoStamp s was.
+func sinceStamp(s int64) time.Duration { return time.Duration(monoStamp() - s) }
 
 // close ends the connection (once) and hangs up its processes.
 func (c *siteConn) close(why string) {
@@ -511,7 +526,7 @@ func (s *SSHAdopt) watchIdle(sc *siteConn) {
 				if sc.closing.Load() {
 					return
 				}
-				if time.Since(time.Unix(0, sc.last.Load())) > idle {
+				if sinceStamp(sc.last.Load()) > idle {
 					sc.close("idle for " + idle.String())
 					return
 				}

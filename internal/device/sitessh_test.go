@@ -492,3 +492,17 @@ func TestSiteNilKeepsConsoleOnly(t *testing.T) {
 		t.Error("a site login without Site")
 	}
 }
+
+// The idle stamp is on the monotonic clock: a wall-clock step (NTP at
+// the first lease) does not age it. A wall-clock stamp (UnixNano) is
+// ~1.7e18 and would fail this.
+func TestSiteConnIdleStampMonotonic(t *testing.T) {
+	var c siteConn
+	c.touch()
+	if s := c.last.Load(); s < 0 || time.Duration(s) > time.Since(monoBase)+time.Second {
+		t.Fatalf("stamp %d is not a monotonic offset from monoBase", s)
+	}
+	if d := sinceStamp(c.last.Load()); d < 0 || d > time.Second {
+		t.Errorf("since a fresh touch: %v", d)
+	}
+}
