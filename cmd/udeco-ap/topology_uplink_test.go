@@ -32,8 +32,13 @@ func TestUplinkFieldsU6ProShape(t *testing.T) {
 	if _, ok := f["stat"]; ok {
 		t.Errorf("stat still sent: %v", f["stat"])
 	}
-	if _, ok := f["port_table"]; ok {
-		t.Errorf("port_table still sent: %v", f["port_table"])
+	// both ports, the tracked uplink (eth1) first as "Main"/eth0
+	pt, _ := f["port_table"].([]map[string]any)
+	if len(pt) != 2 || pt[0]["name"] != "Main" || pt[0]["ifname"] != "eth0" || pt[0]["is_uplink"] != true ||
+		pt[0]["speed"] != 1000 || pt[0]["rx_bytes"] != int64(777996335) ||
+		pt[1]["name"] != "Secondary" || pt[1]["ifname"] != "eth1" || pt[1]["is_uplink"] != false ||
+		pt[1]["port_idx"] != 2 || pt[1]["speed"] != 100 || pt[1]["up"] != true {
+		t.Errorf("port_table %v", f["port_table"])
 	}
 	it, _ := f["if_table"].([]map[string]any)
 	if len(it) != 1 {
@@ -53,7 +58,7 @@ func TestUplinkFieldsU6ProShape(t *testing.T) {
 		}
 	}
 	if r["name"] != "eth0" || r["up"] != true || r["speed"] != 1000 || r["full_duplex"] != true || r["num_port"] != 1 ||
-		r["mac"] != s.MAC || f["uplink"] != "eth0" || f["has_eth1"] != false || f["gateway_mac"] != "1c:6a:1b:c5:04:c1" {
+		r["mac"] != s.MAC || f["uplink"] != "eth0" || f["has_eth1"] != true || f["gateway_mac"] != "1c:6a:1b:c5:04:c1" {
 		t.Errorf("if_table[0] %v uplink %v has_eth1 %v gateway_mac %v", r, f["uplink"], f["has_eth1"], f["gateway_mac"])
 	}
 }
@@ -107,5 +112,47 @@ func TestUplinkFieldsJioPortCounters(t *testing.T) {
 	r = read(8207736, 48216426627, 28955812289)
 	if r["rx_bytes"] != int64(48216426627) || r["tx_bytes"] != int64(28955812289) {
 		t.Errorf("second reading %v, want eth0.4.1's counters", r)
+	}
+}
+
+// anyRows is a JSON-decoded table ([]any) as rows.
+func anyRows(v any) []map[string]any {
+	l, _ := v.([]any)
+	var out []map[string]any
+	for _, r := range l {
+		if m, ok := r.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// Before the uplink is known both ports go in name order, neither the
+// uplink; a port the loop guard took out of br-lan shows disabled with no
+// clients; wired clients on the second port are listed.
+func TestDecoPortTable(t *testing.T) {
+	ports := map[string]apstate.Port{
+		"eth0": {Name: "eth0", Up: true, Speed: 1000, BridgePort: 1},
+		"eth1": {Name: "eth1", Up: true, Speed: 100, BridgePort: 2},
+		"wl0":  {Name: "wl0", Up: true},
+	}
+	s := &apstate.Snapshot{MAC: "b0:a7:b9:3e:17:00", FDB: []apstate.FDBEntry{{MAC: "aa:bb:cc:00:00:01", Port: 2}}}
+	rows := decoPortTable(s, ports, "")
+	if len(rows) != 2 || rows[0]["is_uplink"] != false || rows[1]["is_uplink"] != false || rows[0]["ifname"] != "eth0" {
+		t.Errorf("no uplink yet: %v", rows)
+	}
+	rows = decoPortTable(s, ports, "eth0")
+	if mt, _ := rows[1]["mac_table"].([]map[string]any); len(mt) != 1 || mt[0]["mac"] != "aa:bb:cc:00:00:01" {
+		t.Errorf("wired clients on Secondary: %v", rows[1]["mac_table"])
+	}
+	p := ports["eth1"]
+	p.BridgePort = 0 // the loop guard's brctl delif
+	ports["eth1"] = p
+	rows = decoPortTable(s, ports, "eth0")
+	if rows[1]["enable"] != false || rows[1]["mac_table"] != nil {
+		t.Errorf("guarded port: %v", rows[1])
+	}
+	if rows := decoPortTable(s, map[string]apstate.Port{"eth1": ports["eth1"]}, "eth1"); len(rows) != 1 || rows[0]["is_uplink"] != true {
+		t.Errorf("one port: %v", rows)
 	}
 }

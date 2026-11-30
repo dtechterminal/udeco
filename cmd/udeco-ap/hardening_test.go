@@ -576,7 +576,7 @@ func TestTopologyInformFields(t *testing.T) {
 	if e["name"] != "eth0" || e["up"] != true || num(e["speed"]) != 1000 || num(e["num_port"]) != 1 {
 		t.Errorf("if_table row %v", e)
 	}
-	if m["uplink"] != "eth0" || m["gateway_mac"] != gwMAC || m["port_table"] != nil || m["has_eth1"] != false {
+	if m["uplink"] != "eth0" || m["gateway_mac"] != gwMAC || len(anyRows(m["port_table"])) != 2 || m["has_eth1"] != true {
 		t.Errorf("uplink %v gateway_mac %v port_table %v has_eth1 %v", m["uplink"], m["gateway_mac"], m["port_table"], m["has_eth1"])
 	}
 	if len(f.sent("eth0")) != 0 {

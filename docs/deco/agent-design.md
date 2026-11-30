@@ -705,10 +705,14 @@ is acknowledged at once.
   through a worker job (`SetUplink`); the VLAN devices follow at bcmwifi's next plan or tick: `br-v<vid>`
   gets `<new>.<vid>`, and the old port's VLAN device is detached and deleted (so a VLAN bridge never holds
   both ports, which would loop them).
-- Inform: shaped like the U6 Pro: `uplink "eth0"`, `has_eth1 false`, no port_table, `gateway_mac`, one
-  `if_table` row `eth0` carrying the real uplink port's counters/speed, and `lldp_table` rows
-  (chassis_id, chassis_id_subtype, is_wired, local_port_idx 1, local_port_name eth0, mgmt_ips, port_id;
-  an empty list when nothing is heard). The controller thus sees a one-port AP whatever the physical port.
+- Inform: shaped like the U6 Pro: `uplink "eth0"`, `gateway_mac`, one `if_table` row `eth0` carrying the
+  real uplink port's counters/speed, and `lldp_table` rows (chassis_id, chassis_id_subtype, is_wired,
+  local_port_idx 1, local_port_name eth0, mgmt_ips, port_id; an empty list when nothing is heard). Since
+  rc.6 a `port_table` of both Ethernet ports goes with it, as a two-port UAP sends (`has_eth1 true`): port 1
+  "Main" is the tracked uplink (eth0 to the controller), port 2 "Secondary" the other (eth1), with link,
+  speed, counters and the wired clients learned on it; a port the loop guard took out of br-lan shows
+  disabled. The model stays the U6-Lite, so no per-port VLAN is claimed (no switch fw_caps) and the
+  controller does not push port overrides.
 - Loop guard (takeover): the gateway heard by LLDP on both ports, or its MAC learned on both, takes the
   non-uplink port out of br-lan (`brctl delif br-lan <p>`, `decosys.FlushFlows{Dev: p}`, invalidate the reading) with
   a loud log and event; re-asserted every reading. It goes back (`brctl addif`) when it loses carrier or

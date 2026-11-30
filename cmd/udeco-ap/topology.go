@@ -10,8 +10,10 @@ package main
 //     name = hostname, Bridge + WLAN AP, the management IPv4);
 //   - the inform carries the U6 Pro's shape: uplink "eth0", gateway_mac,
 //     if_table with one row "eth0" holding the real uplink's counters and
-//     speed, lldp_table rows for what is heard on the uplink, no
-//     port_table;
+//     speed, lldp_table rows for what is heard on the uplink, and a
+//     port_table of both Ethernet ports (decoPortTable: "Main" the uplink,
+//     "Secondary" the other, with its wired clients), so the controller
+//     shows the second port's link;
 //   - the uplink is tracked: the port with carrier the gateway's MAC was
 //     learned on (br-lan FDB), else the one hearing the gateway's LLDP, else
 //     the only port with carrier;
@@ -34,6 +36,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -464,12 +467,17 @@ func (a *agent) ifIndex(port string) uint32 {
 }
 
 // uplinkFields gives the inform the U6 Pro's port shape
-// (docs/reference/u6pro/mca-dump.json): one wired port, eth0.
+// (docs/reference/u6pro/mca-dump.json): the uplink as eth0, plus a
+// port_table of both Ethernet ports (decoPortTable).
 func (a *agent) uplinkFields(f map[string]any, s *apstate.Snapshot, ports map[string]apstate.Port, gw string) {
 	t := a.topo
 	f["uplink"] = "eth0"
 	f["has_eth1"] = false
 	delete(f, "port_table")
+	if rows := decoPortTable(s, ports, t.uplink); len(rows) > 0 && !a.cfg.jio() {
+		f["port_table"] = rows
+		f["has_eth1"] = len(rows) > 1
+	}
 	if gw != "" {
 		f["gateway_mac"] = gw
 	}
@@ -513,6 +521,55 @@ func (a *agent) uplinkFields(f map[string]any, s *apstate.Snapshot, ports map[st
 		}
 	}
 	f["lldp_table"] = rows
+}
+
+// decoPortTable is the Deco's two Ethernet ports as a two-port UAP
+// reports them (an AC-Pro's "Main" and "Secondary"): port 1 the uplink
+// (the one the topology tracks, eth0 to the controller as in if_table and
+// LLDP), port 2 the other (eth1 to the controller), with its link, speed,
+// counters and the wired clients learned on it (mac_table). The model
+// stays the U6-Lite: the controller shows the ports, and no per-port VLAN
+// is claimed (no switch fw_caps). With the uplink not known yet, the
+// ports go in name order and neither is the uplink.
+func decoPortTable(s *apstate.Snapshot, ports map[string]apstate.Port, uplink string) []map[string]any {
+	names := make([]string, 0, len(ports))
+	for n := range ports {
+		if strings.HasPrefix(n, "eth") {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	if i := slices.Index(names, uplink); i > 0 {
+		names = append([]string{uplink}, slices.Delete(names, i, i+1)...)
+	}
+	var rows []map[string]any
+	for i, n := range names {
+		if i > 1 {
+			break // a U6-Lite-shaped unit has two at most (the Deco X20 has two)
+		}
+		p := ports[n]
+		speed := p.Speed
+		if !p.Up || speed < 0 {
+			speed = 0
+		}
+		up := i == 0 && n == uplink
+		name := "Main"
+		if i == 1 {
+			name = "Secondary"
+		}
+		row := map[string]any{
+			"port_idx": i + 1, "name": name, "media": "GE", "ifname": fmt.Sprintf("eth%d", i),
+			"poe_caps": 0, "port_poe": false, "speed_caps": 1048623, // 10/100/1000, autoneg
+			"enable": p.BridgePort > 0 || up, "autoneg": true, "op_mode": "switch",
+			"up": p.Up, "speed": speed, "full_duplex": p.Up && p.FullDuplex, "is_uplink": up,
+			"rx_bytes": p.RxBytes, "tx_bytes": p.TxBytes, "rx_packets": p.RxPkts, "tx_packets": p.TxPkts,
+		}
+		if !up && p.BridgePort > 0 && s != nil {
+			row["mac_table"] = s.PortMACs(p.BridgePort)
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 func contains(l []string, s string) bool {

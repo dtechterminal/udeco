@@ -566,6 +566,12 @@ Review fixes to the rescue SSH, the boot watchdog and the event log:
   agent holds no lease, so the agent's client removes it at its first bind
   when the new lease is another address, also when the file appears while
   the client runs without a lease.
+- **The controller sees the Deco's second Ethernet port.** The inform
+  carried one wired port, so UniFi never showed the second RJ45 or what
+  is plugged into it. It now sends a port table of both ports, as a
+  two-port UniFi AP does: "Main" is the uplink, "Secondary" the other,
+  with link, speed, counters and its wired clients. The unit still
+  reports as a U6-Lite, so the controller offers no per-port VLAN.
 - **A clock step does not end rescue sessions.** A Deco boots at its
   build date, and NTP moves its clock ~14 months on once a lease comes
   back. The session idle check compared wall-clock stamps, so every open

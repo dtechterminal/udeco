@@ -158,7 +158,7 @@ func TestE2ELLDPAndIfTable(t *testing.T) {
 		strconv.FormatFloat(num(r["rx_bytes"]), 'f', -1, 64) != sysValue(t, "sys_class_net_eth1.txt", "rx_bytes") {
 		t.Errorf("if_table row %v (eth1 rx_bytes %s)", r, sysValue(t, "sys_class_net_eth1.txt", "rx_bytes"))
 	}
-	if m["uplink"] != "eth0" || m["has_eth1"] != false || m["port_table"] != nil {
+	if m["uplink"] != "eth0" || m["has_eth1"] != true || len(anyRows(m["port_table"])) != 2 {
 		t.Errorf("uplink %v has_eth1 %v port_table %v", m["uplink"], m["has_eth1"], m["port_table"])
 	}
 	if len(f.sent("eth0")) != 0 {
