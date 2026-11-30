@@ -23,14 +23,17 @@ type Snapshot struct {
 	MemBuf   int64
 	MemCache int64
 	MAC      string // br-lan MAC (the AP's identity)
-	IP       string
+	IP       string // br-lan's IPv4: the first that is not link-local
 	Netmask  string
-	Gateway  string
-	Radios   []Radio
-	Ports    []Port
-	ARP      map[string]string // mac -> ip
-	FDB      []FDBEntry        // br-lan forwarding database
-	LLDP     []LLDPNeighbor    // what lldpd hears on the ports (empty without lldpd)
+	// IPv4s: every IPv4 address on br-lan (CIDR), in the kernel's order
+	// (nil: the collector does not list them; IP is all there is)
+	IPv4s   []string `json:",omitempty"`
+	Gateway string
+	Radios  []Radio
+	Ports   []Port
+	ARP     map[string]string // mac -> ip
+	FDB     []FDBEntry        // br-lan forwarding database
+	LLDP    []LLDPNeighbor    // what lldpd hears on the ports (empty without lldpd)
 	// UplinkName: the port that is always the uplink (-uplink-port, not
 	// read from the AP); empty = found from the gateway's FDB entry.
 	UplinkName string

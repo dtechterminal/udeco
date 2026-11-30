@@ -116,6 +116,7 @@ func TestClientRateUpdateUnsupported(t *testing.T) {
 
 // Observe mode keeps the list and changes nothing.
 func TestClientRateUpdateObserve(t *testing.T) {
+	stockOnly(t) // observe, hand-back or stock defaults: not in udeco firmware builds
 	h := newHarness(t, nil)
 	rw := rateWifi{h.wifi}
 	h.a.o.newWifi = func(bcmwifi.Options) wifiApplier { h.built++; return rw }

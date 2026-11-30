@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# The stock TP-Link image every udeco X20 image is built from: the only
+# one tools/deco-fw/build.sh accepts (pinned by SHA-256; never commit it).
+# url is TP-Link's official download for Deco X20 V2 1.3.0 Build 20250912
+# (https://www.tp-link.com/us/support/download/deco-x20/v2/, published
+# 2025-09-28); tools/deco-fw/ci-build.sh fetches it at build time, or
+# STOCK_FW_URL when set (the pin still holds). KEY=VALUE lines, read as
+# data, never sourced.
+url=https://static.tp-link.com/upload/firmware/2025/202509/20250928/X20_X25_W3600-ver1-3-0-20250912.zip
+zip_sha256=9dc23ac0105a85cece682ac6624f09c3e8e200dc5593df6394db7cebba60b090
+bin_name=X20_X25_W3600v2--up-ver1-3-0-P1[20250912-rel56370]-US_EU_JP_2025-09-12_15.45.35.bin
+bin_sha256=178428670fd265ee737489915ce2ff867e393e8a422d32d2dbf84e316ea9220c
+bin_size=26673739
+release=1.3.0 P1 Build 20250912 Rel. 56370

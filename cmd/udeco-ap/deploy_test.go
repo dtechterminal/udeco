@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/dtechterminal/udeco/internal/repotest"
 	"github.com/dtechterminal/udeco/internal/unit"
@@ -109,30 +111,39 @@ func TestDeployPreflight(t *testing.T) {
 	}
 }
 
-// The script changes /data/persist_shell.sh only under --edit-persist; by
-// default it prints the one line to approve.
-func TestDeployPersistOnlyWithFlag(t *testing.T) {
+// The script writes /data/persist_shell.sh only through persist_edit, the
+// program that judges the file on the unit (deploy_rescue_test.go runs
+// it): a launcher line there is rewritten without a flag, and a first one
+// is added only with --edit-persist (ADD). By default the script prints
+// the one line to approve.
+func TestDeployPersistEdits(t *testing.T) {
 	b := repotest.Read(t, decoDeploy)
-	i := strings.Index(b, `elif [ "$edit_persist" = 1 ]; then`)
-	j := strings.Index(b[i:], "\nelse\n")
-	if i < 0 || j < 0 {
-		t.Fatal("no --edit-persist branch")
-	}
-	branch, rest := b[i:i+j], b[:i]+b[i+j:]
-	if !strings.Contains(branch, `mv "\$T" "\$P"`) {
-		t.Error("the --edit-persist branch does not write the file")
+	prog := repotest.Heredoc(t, b, "PERSISTEDIT")
+	rest := strings.Replace(b, prog, "", 1)
+	if !strings.Contains(prog, `mv "\$T" "\$P"`) {
+		t.Error("persist_edit does not write the file")
 	}
 	for _, w := range []string{`"\$P"`, "$PERSIST\n", ">>$PERSIST", "> $PERSIST", ">$PERSIST"} {
 		for _, l := range strings.Split(rest, "\n") {
 			if strings.Contains(l, w) && (strings.Contains(l, "mv ") || strings.Contains(l, ">")) && !strings.Contains(l, "rollback=") {
-				t.Errorf("writes the persist file outside --edit-persist: %s", l)
+				t.Errorf("writes the persist file outside persist_edit: %s", l)
 			}
 		}
 	}
-	// the line itself, the documents that quote it and the rollback that
-	// deletes it: TestDeploySuperviseLine
-	if !strings.Contains(b[i+j:], `echo "$LINE"`) {
-		t.Error("the default branch does not print the line to approve")
+	// the program runs once, told by --edit-persist alone whether it may add
+	if want := `res=$({ echo "ADD=$edit_persist"; persist_edit; } | remote)`; strings.Count(b, "persist_edit; }") != 1 || !strings.Contains(b, want) {
+		t.Errorf("deploy/deco-ap.sh does not run persist_edit once as %s", want)
+	}
+	if n := strings.Count(b, "edit_persist"); n != 3 { // the default, the option, ADD
+		t.Errorf("deploy/deco-ap.sh uses edit_persist %d times, want 3", n)
+	}
+	i := strings.Index(rest, `elif [ "$res" = NOLINE ]; then`)
+	if i < 0 || !strings.Contains(rest[i:], `echo "$LINE"`) {
+		t.Error("the script does not print the line to approve when the file has none")
+	}
+	// a failed edit stops the start
+	if !strings.Contains(rest, "persist_ok=0") || !strings.Contains(rest, `if [ "$persist_ok" != 1 ]; then`) {
+		t.Error("a failed persist edit does not stop the agent's start")
 	}
 }
 
@@ -143,9 +154,9 @@ func TestDeployPersistOnlyWithFlag(t *testing.T) {
 // TestUnitLayout holds the script's paths to those.
 func launcher(t *testing.T, root string) string {
 	t.Helper()
-	paths := scriptVars(t, decoDeploy, "DIR", "BIN", "GZ", "SUM", "START", "RAMDIR", "CFG", "TAG")
+	paths := scriptVars(t, decoDeploy, "DIR", "BIN", "GZ", "SUM", "START", "RESET", "RESCUE", "RAMDIR", "CFG", "TAG")
 	under := map[string]string{"TAG": paths["TAG"]} // the syslog tag, not a path
-	for _, n := range []string{"DIR", "BIN", "GZ", "SUM", "START", "RAMDIR", "CFG"} {
+	for _, n := range []string{"DIR", "BIN", "GZ", "SUM", "START", "RESET", "RESCUE", "RAMDIR", "CFG"} {
 		under[n] = root + paths[n]
 	}
 	text, unknown := repotest.HeredocText(repotest.Heredoc(t, repotest.Read(t, decoDeploy), "LAUNCH"), under)
@@ -153,6 +164,37 @@ func launcher(t *testing.T, root string) string {
 		t.Fatalf("the launcher uses %q, which are not variables of deploy/deco-ap.sh this test knows:\n%s", unknown, text)
 	}
 	return text + "\n"
+}
+
+// runLauncher runs the launcher's run (what "start.sh" starts detached:
+// "start.sh run") with env added, and waits for the agent it started in
+// the background, if any, to exit.
+func runLauncher(t *testing.T, sh, script, root string, env ...string) ([]byte, error) {
+	t.Helper()
+	pidf := filepath.Join(root, unit.RAMDir, "agent.pid")
+	os.Remove(pidf)
+	cmd := exec.Command(sh, script, "run")
+	cmd.Env = append(os.Environ(), env...)
+	out, err := cmd.CombinedOutput()
+	if b, e := os.ReadFile(pidf); e == nil {
+		waitGone(t, strings.TrimSpace(string(b)), 5*time.Second)
+	}
+	return out, err
+}
+
+// waitGone waits until the process pid is gone (or d is up).
+func waitGone(t *testing.T, pid string, d time.Duration) {
+	t.Helper()
+	n, err := strconv.Atoi(pid)
+	if err != nil || n <= 0 {
+		return
+	}
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if syscall.Kill(n, 0) != nil {
+			return
+		}
+	}
+	t.Logf("pid %d still runs after %s", n, d)
 }
 
 // The launcher unpacks a gzip-shipped agent to ramfs, checks it against
@@ -191,9 +233,7 @@ func TestDeployLauncher(t *testing.T) {
 	os.WriteFile(script, []byte(launcher(t, root)), 0o755)
 	run := func(running bool) (string, bool) {
 		os.Remove(marker)
-		cmd := exec.Command(sh, script)
-		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "FAKE_RUNNING="+map[bool]string{true: "1", false: "0"}[running])
-		out, err := cmd.CombinedOutput()
+		out, err := runLauncher(t, sh, script, root, "PATH="+bin+":"+os.Getenv("PATH"), "FAKE_RUNNING="+map[bool]string{true: "1", false: "0"}[running])
 		if err != nil {
 			t.Logf("launcher: %v %s", err, out)
 		}
@@ -212,7 +252,7 @@ func TestDeployLauncher(t *testing.T) {
 		t.Fatal("unpacked agent differs")
 	}
 	// its output goes to the RAM log, and agent.pid is the agent's own pid
-	// (the launcher execs it)
+	// (the launcher starts it in the background: $!)
 	logb, _ := os.ReadFile(filepath.Join(ram, "agent.log"))
 	pidb, _ := os.ReadFile(filepath.Join(ram, "agent.pid"))
 	if pid := strings.TrimSpace(string(pidb)); pid == "" || strings.TrimSpace(string(logb)) != "agent-stdout "+pid {

@@ -19,6 +19,16 @@ import (
 	"time"
 )
 
+// stockHook skips a test of the stock deployment's boot hook (the
+// persist_shell.sh cron line): udeco firmware builds have none
+// (services_udecofw.go stockBootHook).
+func stockHook(t *testing.T) {
+	t.Helper()
+	if !stockBootHook {
+		t.Skip("udeco firmware build: no persist_shell.sh hook")
+	}
+}
+
 // R15: interpreter-prefixed and literal TP-Link jobs.
 func TestCronClassificationR15(t *testing.T) {
 	for line, tp := range map[string]bool{
@@ -43,6 +53,7 @@ func TestCronClassificationR15(t *testing.T) {
 // R16: the persist line exists exactly once, duplicates collapse, every
 // other user line stays.
 func TestCronInvariant(t *testing.T) {
+	stockHook(t) // the persist line (services_stock.go stockBootHook)
 	dup64 := strings.Repeat(persistLine+"\n", 64)
 	cases := []struct {
 		name, in, want string
@@ -90,6 +101,7 @@ func TestCronInvariant(t *testing.T) {
 
 // R16 / B3(d): a line appended while the rewrite runs is not lost.
 func TestCronRewriteKeepsConcurrentAppend(t *testing.T) {
+	stockHook(t) // the persist line (services_stock.go stockBootHook)
 	u := newUnit(t, "205")
 	u.setProcs(map[int][]string{1: {"/sbin/procd"}})
 	m := New(Options{Root: u.root, Run: newFakeRun()})
@@ -120,6 +132,7 @@ func TestCronRewriteKeepsConcurrentAppend(t *testing.T) {
 // The crontab is the user's: Restore puts TP-Link's jobs back but keeps
 // the supervision line the takeover added.
 func TestRestoreKeepsPersistLine(t *testing.T) {
+	stockHook(t) // the persist line (services_stock.go stockBootHook)
 	u := newUnit(t, "205")
 	u.setProcs(map[int][]string{1: {"/sbin/procd"}})
 	u.write("etc/crontabs/root", string(readFixture(t, "crontab-232")))

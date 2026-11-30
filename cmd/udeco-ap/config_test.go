@@ -15,6 +15,7 @@ import (
 )
 
 func TestConfigDefaults(t *testing.T) {
+	stockOnly(t) // observe, hand-back or stock defaults: not in udeco firmware builds
 	c, err := parseConfig([]byte(`{"inform_url":"http://192.168.0.1:8080/inform","console_ip":"192.168.0.1"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -28,6 +29,7 @@ func TestConfigDefaults(t *testing.T) {
 }
 
 func TestConfigErrors(t *testing.T) {
+	stockOnly(t) // observe, hand-back or stock defaults: not in udeco firmware builds
 	base := `"inform_url":"http://192.168.0.1:8080/inform","console_ip":"192.168.0.1"`
 	for name, js := range map[string]string{
 		"unknown key":           `{` + base + `,"takeover":true,"egres":true}`,

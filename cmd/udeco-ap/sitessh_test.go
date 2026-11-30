@@ -180,6 +180,7 @@ func TestSiteSSHFollowsDeviceSSHSwitch(t *testing.T) {
 // Observe mode never serves site logins (takeover only), even with the
 // switch on and the console's adoption working as before.
 func TestSiteSSHObserveModeOff(t *testing.T) {
+	stockOnly(t) // observe, hand-back or stock defaults: not in udeco firmware builds
 	stdLog(t)
 	h := newHarness(t, func(c *Config, o *options) {
 		c.ConsoleIP = "192.0.2.10"

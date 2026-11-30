@@ -1,0 +1,215 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# udeco firmware reset handler (firmware/deco-x20/overlay/etc/rc.button/reset)
+#
+# The reset button of a unit running udeco firmware (docs/deco/
+# firmware-design.md section 6). procd's hotplug.json runs it for every
+# button event with ACTION (pressed, released), BUTTON and SEEN. It decides
+# from /proc/uptime (or SEEN) alone, as the stock-deployment wrapper
+# internal/decosys/reset.sh does (its hold timing, kept the same): never
+# from /tmp/done_boot, the agent or anything in /tp_data, so it works from
+# the moment procd runs it, mid-boot included (I2).
+#
+#   held RESET_HOLD_MS (5 s) or more: a factory default, the agent's own
+#     (`/usr/sbin/udeco-ap -factory-default -reason button`, the same
+#     function as the controller's setdefault, cmd/udeco-ap/
+#     factory_udecofw.go). Only when that binary is missing or fails does
+#     this handler do the same steps itself: the LED shows
+#     "resetting"; the agent and its watchdog are stopped (procd: SIGTERM;
+#     what is left after 5 s gets SIGKILL); the adoption state goes
+#     (/tp_data/udeco/session, controller.json, rescue_authorized_keys,
+#     and the last-good Wi-Fi state/ with the site's passphrases,
+#     spectrum.json and alive; events.log stays, the only post-mortem) and
+#     is synced; then TP-Link's
+#     own factory call, config_factory(), resets user-config and NVRAM to
+#     the image defaults and reboots. A unit not rebooted GRACE s after it
+#     returns is rebooted. The agent and the image's rescue keys are in the
+#     squashfs and stay.
+#   a shorter press (RESET_MIN_MS or more): the rescue SSH for RESCUE_FOR s
+#     (30 min): the request flag /tmp/udeco/rescue-open, which the watchdog
+#     (/usr/sbin/udeco-rescue) opens the rescue for, removed again after
+#     RESCUE_FOR s unless a later press renewed it. Nothing is erased.
+#
+# There is no TP-Link reset to hand back to (I3): udeco firmware has no
+# TP-Link stack, only TP-Link's config_factory().
+
+TAG=udeco-ap
+RESET_HOLD_MS=5000
+RESET_MIN_MS=50
+# test seams (tools/deco-fw/test_overlay.py); unset on a unit
+R=${UDECO_RESET_ROOT:-}
+GRACE=${UDECO_RESET_GRACE:-20}
+FG=${UDECO_RESET_FG:-}
+RESCUE_FOR=${UDECO_RESCUE_FOR:-1800}
+STOP_WAIT=${UDECO_RESET_STOP_WAIT:-5}
+
+PRESS=$R/tmp/udeco-btn
+RESCUE=$R/tmp/udeco/rescue-open
+DIR=$R/tp_data/udeco
+INITD=$R/etc/init.d
+AGENT=$R/usr/sbin/udeco-ap
+
+log() { logger -t "$TAG" "reset button: $*" 2>/dev/null; }
+
+# uptime_cs prints the uptime in centiseconds (/proc/uptime has two
+# decimals).
+uptime_cs() {
+	[ -r "$R/proc/uptime" ] || return 1
+	read -r up _ <"$R/proc/uptime" || return 1
+	s=${up%%.*}
+	f=${up#*.}00
+	f=${f%"${f#??}"}
+	case "$s$f" in '' | *[!0-9]*) return 1 ;; esac
+	echo $((s * 100 + 1$f - 100))
+}
+
+# decimal strips the leading zeros of a number ($(( )) reads 010 as 8);
+# fails on anything but digits.
+decimal() {
+	case "$1" in '' | *[!0-9]*) return 1 ;; esac
+	n=${1#"${1%%[!0]*}"}
+	echo "${n:-0}"
+}
+
+# hold_ms prints how long the button was held: from the uptime recorded at
+# ACTION=pressed, else the kernel's SEEN (ms).
+hold_ms() {
+	if [ -f "$PRESS" ]; then
+		t0=
+		read -r t0 <"$PRESS"
+		rm -f "$PRESS"
+		if t0=$(decimal "$t0") && t1=$(uptime_cs) && [ "$t1" -ge "$t0" ]; then
+			echo $(((t1 - t0) * 10))
+			return 0
+		fi
+	fi
+	decimal "${SEEN:-}"
+}
+
+# bounded runs a command with its output in a file, killed after s
+# seconds (busybox has no timeout).
+bounded() {
+	s=$1 o=$2
+	shift 2
+	"$@" </dev/null >"$o" 2>/dev/null &
+	p=$!
+	(
+		sleep "$s"
+		kill -9 "$p" 2>/dev/null
+	) </dev/null >/dev/null 2>&1 &
+	w=$!
+	wait "$p"
+	rc=$?
+	kill -9 "$w" 2>/dev/null
+	wait "$w" 2>/dev/null
+	return $rc
+}
+
+# agent_pids: the agent's processes (and its rescue server's), by name
+agent_pids() {
+	for d in "$R"/proc/[0-9]*; do
+		p=${d##*/}
+		[ "$p" != "$$" ] || continue
+		c=$(tr '\000' ' ' 2>/dev/null <"$d/cmdline") || continue
+		a0=${c%% *}
+		case "${a0##*/}" in udeco-ap) echo "$p" ;; esac
+	done
+}
+
+# stop_udeco stops the watchdog and the agent through procd (SIGTERM: the
+# agent's stop path removes its firewall chains and the neighbour pin),
+# then SIGKILLs what still runs STOP_WAIT s later.
+stop_udeco() {
+	for s in udeco-rescue udeco; do
+		# an init script runs through its #! (/etc/rc.common), never sh
+		[ -x "$INITD/$s" ] && bounded 15 /dev/null "$INITD/$s" stop
+	done
+	pids=$(agent_pids)
+	[ -n "$pids" ] || return 0
+	kill $pids 2>/dev/null
+	i=0
+	while [ $i -lt "$STOP_WAIT" ]; do
+		alive=
+		for p in $pids; do kill -0 "$p" 2>/dev/null && alive="$alive $p"; done
+		[ -n "$alive" ] || return 0
+		sleep 1
+		i=$((i + 1))
+	done
+	log "killing what did not stop:$alive"
+	kill -9 $alive 2>/dev/null
+}
+
+# factory is the factory default (see the top): the agent's, else this
+# handler's own steps.
+factory() {
+	if [ -x "$AGENT" ]; then
+		log "running udeco-ap -factory-default"
+		if bounded 300 /dev/null "$AGENT" -factory-default -reason button; then
+			log "udeco-ap -factory-default returned; rebooting unless the unit does within ${GRACE}s"
+			sleep "$GRACE"
+			log "no reboot after udeco-ap -factory-default: rebooting"
+			reboot
+			return 0
+		fi
+		log "udeco-ap -factory-default FAILED: the reset handler's own steps follow"
+	fi
+	bounded 5 /dev/null ubus call leds device '{"state":"resetting"}'
+	stop_udeco
+	# cmd/udeco-ap factory_udecofw.go factoryErase: the same list
+	rm -rf "$DIR/session" "$DIR/controller.json" "$DIR/rescue_authorized_keys" \
+		"$DIR/state" "$DIR/spectrum.json" "$DIR/alive" &&
+		log "removed udeco's adoption state and last-good Wi-Fi from ${DIR#"$R"}"
+	sync
+	log "running TP-Link's config_factory() (user-config and NVRAM to the image defaults)"
+	bounded 120 /dev/null lua -l luci.model.app_cloudfirm -e 'luci.model.app_cloudfirm.config_factory()'
+	rc=$?
+	if [ "$rc" -eq 0 ]; then
+		log "config_factory() returned; rebooting unless the unit does within ${GRACE}s"
+	else
+		log "config_factory() FAILED ($rc): the adoption state is gone, the settings may not be; rebooting within ${GRACE}s"
+	fi
+	sleep "$GRACE"
+	log "no reboot after config_factory(): rebooting"
+	reboot
+}
+
+# rescue asks the watchdog for the rescue SSH for RESCUE_FOR s.
+rescue() {
+	tok="button $(uptime_cs 2>/dev/null)"
+	if ! { mkdir -p "${RESCUE%/*}" && echo "$tok" >"$RESCUE"; }; then
+		log "held $1 ms: could not request the rescue SSH"
+		return 0
+	fi
+	log "held $1 ms: rescue SSH requested for ${RESCUE_FOR}s (${RESCUE#"$R"})"
+	(
+		sleep "$RESCUE_FOR"
+		[ "$(cat "$RESCUE" 2>/dev/null)" = "$tok" ] && rm -f "$RESCUE" &&
+			log "rescue request from the button expired"
+	) </dev/null >/dev/null 2>&1 &
+}
+
+[ "${BUTTON:-reset}" = reset ] || exit 0
+case "${ACTION:-}" in
+pressed)
+	t=$(uptime_cs) && echo "$t" >"$PRESS"
+	log "pressed (a hold of ${RESET_HOLD_MS} ms is a factory default; a shorter press opens the rescue SSH)"
+	;;
+released)
+	if ! ms=$(hold_ms); then
+		log "released, hold time unknown (no press seen, no SEEN): ignored"
+	elif [ "$ms" -ge "$RESET_HOLD_MS" ]; then
+		log "held ${ms} ms: factory default"
+		if [ -n "$FG" ]; then
+			factory
+		else
+			factory </dev/null >/dev/null 2>&1 &
+		fi
+	elif [ "$ms" -ge "$RESET_MIN_MS" ]; then
+		rescue "$ms"
+	else
+		log "held ${ms} ms: ignored (a bounce)"
+	fi
+	;;
+esac
+exit 0

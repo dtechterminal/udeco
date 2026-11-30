@@ -171,6 +171,9 @@ func TestConfigErrorTexts(t *testing.T) {
 		{base + `,"takeover":true,"controller_loss_s":600`, ``},
 		{base + `,"takeover":true,"controller_loss":true,"controller_loss_s":86400`, ``},
 	} {
+		if firmwareBuild && strings.HasSuffix(c.js, `"sshd_port":22`) {
+			continue // udeco firmware owns :22 (fwmode_udecofw.go; TestFirmwareConfig)
+		}
 		_, err := parseConfig([]byte("{" + c.js + "}"))
 		switch {
 		case c.want == "" && err != nil:
@@ -198,6 +201,7 @@ func TestSecondsKeys(t *testing.T) {
 		{portsLossKey, (*Config).portsLoss},
 		{loginLockFailOpenKey, (*Config).loginLockFailOpen},
 		{controllerLossKey, func(c *Config) time.Duration { return controllerLossKey.of(c.ControllerLossS) }},
+		{rescueAfterKey, (*Config).rescueAfter},
 	} {
 		k := c.k
 		if k.min <= 0 || k.def < k.min || k.def > k.max {
@@ -257,7 +261,7 @@ func TestDocsSecondsKeys(t *testing.T) {
 		}
 	}
 	keys := docSection(t, "docs/deco/agent-design.md", "### 3.5 cmd/udeco-ap")
-	for _, k := range []secondsKey{pc, pl, ll, controllerLossKey} {
+	for _, k := range []secondsKey{pc, pl, ll, controllerLossKey, rescueAfterKey} {
 		if p := fmt.Sprintf("`%s` (seconds, %d-%d, default %d;", k.name, k.min, k.max, k.def); !strings.Contains(keys, p) {
 			t.Errorf("docs/deco/agent-design.md 3.5 does not have %q", p)
 		}
@@ -347,6 +351,7 @@ func TestDeployScriptConfigKeys(t *testing.T) {
 // "model", "sshd_port" and "log" out, so a default changed in defaultConfig
 // fails here until the script writes the new value.
 func TestDeployDefaultConfig(t *testing.T) {
+	stockOnly(t) // deploy/deco-ap.sh writes the stock deployment's config
 	script := repotest.Read(t, "deploy/deco-ap.sh")
 	m := regexp.MustCompile(`(?s)<<'JSON'\n(.*?)\nJSON\n`).FindStringSubmatch(script)
 	if m == nil {
@@ -419,6 +424,7 @@ func TestDocsPlatformKeys(t *testing.T) {
 // added to both. The README's example config is one the agent takes, and
 // the defaults both documents state are the code's.
 func TestDocsConfigKeys(t *testing.T) {
+	stockOnly(t) // the documents state the stock deployment's defaults; firmware's are in firmware-design.md
 	keys := docSection(t, "docs/deco/agent-design.md", "### 3.5 cmd/udeco-ap")
 	readme := repotest.Read(t, "README.md")
 	for _, k := range configTags(t) {
@@ -589,8 +595,12 @@ func TestConfigTakesOthersFacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	port := decosys.DefaultSSHDPort
+	if firmwareBuild {
+		port = 22 // udeco firmware owns :22 (fwmode_udecofw.go)
+	}
 	if !reflect.DeepEqual(c, &Config{InformURL: "http://192.168.0.1:8080/inform", ConsoleIP: "192.168.0.1",
-		Model: models.DecoAgentModel, SSHDPort: decosys.DefaultSSHDPort, Log: logSyslog}) {
+		Model: models.DecoAgentModel, SSHDPort: port, Log: logSyslog}) {
 		t.Errorf("a config with the two needed keys: %+v", c)
 	}
 }

@@ -1,0 +1,4 @@
+# udeco rescue SSH: the owner's public keys (docs/deco/firmware-design.md
+# section 9). This placeholder lets no one in; tools/deco-fw/build.sh
+# --rescue-keys FILE replaces it with FILE's keys (ssh-ed25519,
+# ecdsa-sha2-* or ssh-rsa lines, no options).

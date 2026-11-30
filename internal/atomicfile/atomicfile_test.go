@@ -155,7 +155,8 @@ var renameSites = map[string]int{
 	"internal/decosys/cron.go":          2, // the temporary file is in the state directory on purpose
 	"cmd/udeco-ap/users.go":             1, // replaceKeepMode: the target's mode goes on the temporary file first
 	"internal/device/session.go":        1, // LoadRecover moves a corrupt state file aside: not a replace
-	"cmd/udeco-ap/reach.go":             1, // releaseObserve moves the force-observe marker aside: not a replace
+	"cmd/udeco-ap/fwmode_stock.go":      1, // releaseObserve moves the force-observe marker aside: not a replace
+	"cmd/udeco-ap/rescue.go":            1, // rescueSSHDUntrack moves its open log aside, as rescue.sh's drain does: no temp-and-rename
 }
 
 func TestRenameSites(t *testing.T) {

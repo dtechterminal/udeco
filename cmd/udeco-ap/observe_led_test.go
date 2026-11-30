@@ -15,6 +15,7 @@ import (
 // the front LED, and observe mode refuses every LED job, so the drop to
 // observe ends a Locate blink itself (back to the led_enabled state).
 func TestJioDropToObserveEndsLocate(t *testing.T) {
+	stockOnly(t) // observe, hand-back or stock defaults: not in udeco firmware builds
 	h := newHarness(t, func(c *Config, o *options) {
 		c.Takeover, c.Platform, c.Model = true, PlatformJio, "U7LT"
 	})

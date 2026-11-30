@@ -98,9 +98,12 @@ func TestApplyLimits(t *testing.T) {
 // A crash loop with takeover configured writes the persistent marker; the
 // marker alone (after a reboot cleared the start log) still forces observe.
 func TestStartGuardMarker(t *testing.T) {
+	stockOnly(t) // observe, hand-back or stock defaults: not in udeco firmware builds
 	root := t.TempDir()
 	openGate(t, root, "200.00 1.00")
-	cfg := &Config{Takeover: true}
+	// nothing answers ARP for the controller (absent: TestCrashLoopReach)
+	stubCrashARP(t, func(ip string) string { return arpingOut(ip) })
+	cfg := &Config{Takeover: true, InformURL: "http://192.168.0.1:8080/inform"}
 	var why string
 	for i := range crashStarts {
 		os.WriteFile(filepath.Join(root, "proc/uptime"), []byte(fmt.Sprintf("%d.00 1.00\n", 200+i)), 0o644)
@@ -241,10 +244,17 @@ func TestResources(t *testing.T) {
 		{resources{70000, 90000, 7000}, 7000, false, true, true},
 		{resources{20000, 90000, 7000 + 9<<10}, 7000, false, false, true},
 	} {
-		shed, exit, alarm := resourceVerdict(c.r, c.base)
-		if shed != c.shed || exit != c.exit || (alarm != "") != c.alrm {
-			t.Errorf("%+v: shed %v exit %v alarm %q", c.r, shed, exit, alarm)
+		shed, exit, alarm, kind := resourceVerdict(c.r, c.base)
+		if shed != c.shed || exit != c.exit || (alarm != "") != c.alrm || (kind != "") != c.alrm {
+			t.Errorf("%+v: shed %v exit %v alarm %q (%q)", c.r, shed, exit, alarm, kind)
 		}
+	}
+	// the growth alarm's kind holds still while its kB move: resourceLoop
+	// writes it to flash once, not at every reading
+	_, _, a1, k1 := resourceVerdict(resources{20000, 90000, 7000 + 9<<10}, 7000)
+	_, _, a2, k2 := resourceVerdict(resources{20000, 90000, 7000 + 10<<10}, 7000)
+	if a1 == a2 || k1 != k2 {
+		t.Errorf("%q (%q) / %q (%q)", a1, k1, a2, k2)
 	}
 }
 
@@ -353,6 +363,7 @@ func TestCfgVersionAckAfterApply(t *testing.T) {
 
 // Observe mode acknowledges after logging the plan.
 func TestCfgVersionAckObserve(t *testing.T) {
+	stockOnly(t) // observe, hand-back or stock defaults: not in udeco firmware builds
 	h := newHarness(t, nil)
 	h.ctl.queue(adoptReply, provisionReply(testCfg))
 	h.start()
@@ -600,7 +611,15 @@ func TestLoopGuard(t *testing.T) {
 	})
 	var mu sync.Mutex
 	up, bridged := true, true
-	h.col.snap = func() *apstate.Snapshot { mu.Lock(); defer mu.Unlock(); return twoPorts(up, bridged) }
+	// the bridge as a real one shows it: eth0 is out once the agent's
+	// delif ran (a snapshot still showing it bridged would rightly get a
+	// second delif), and back once its addif ran
+	h.col.snap = func() *apstate.Snapshot {
+		mu.Lock()
+		defer mu.Unlock()
+		in := bridged && h.rec.index("run:brctl delif br-lan eth0") < 0 || h.rec.index("run:brctl addif br-lan eth0") >= 0
+		return twoPorts(up, in)
+	}
 	f.push("eth1", gatewayLLDP(t))
 	f.push("eth0", gatewayLLDP(t))
 	h.start()

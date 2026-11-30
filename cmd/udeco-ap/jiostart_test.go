@@ -176,6 +176,7 @@ func TestJioGuardConfirmsEachBuild(t *testing.T) {
 // (observeMarker, main.go startGuard): the name is typed on both sides, so
 // the file the guard leaves must be the one the agent finds.
 func TestJioGuardWritesTheAgentsMarker(t *testing.T) {
+	stockOnly(t) // observe, hand-back or stock defaults: not in udeco firmware builds
 	silent := "GW=203.0.113.1\nROLLBACK_AFTER=100000\nREBOOT_AFTER=30\nping() { return 1; }\nsync() { :; }\n"
 	// one reboot strike on record: this silence is the second
 	g := runGuard(t, map[string]string{"udeco-ap.gz": guardNewBuild, "udeco-ap.json": guardU7LT, "guard.strikes": "1\n"}, silent, 8)

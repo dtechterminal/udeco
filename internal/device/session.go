@@ -223,6 +223,29 @@ type Session struct {
 	// inform keeps the previous cfgversion, so the controller provisions
 	// again. false = report it at once (an emulated AP that applies nothing).
 	DeferCfgAck bool
+	// OnSetDefault, when set, is told of a controller setdefault (Forget)
+	// once the session is back on the factory key: a real AP resets the
+	// unit itself (udeco firmware: cmd/udeco-ap factoryDefault). nil: only
+	// the session is reset, the unit is left as it is.
+	OnSetDefault SetDefaultHook
+	// OnUpgrade, when set, is offered the controller's upgrade command
+	// before the faked one (udeco firmware's signed-image updater). nil, or
+	// a hook that does not take it: the upgrade is acknowledged and faked,
+	// nothing downloaded.
+	OnUpgrade UpgradeHook
+}
+
+// SetDefaultHook is Session.OnSetDefault. SetDefault must not block the
+// inform loop: it starts the reset and returns.
+type SetDefaultHook interface {
+	SetDefault()
+}
+
+// UpgradeHook is Session.OnUpgrade. Upgrade must not block the inform
+// loop; handled reports that it took the command (its events are logged
+// and nothing is faked), false leaves it to the faked upgrade.
+type UpgradeHook interface {
+	Upgrade(version, url string) (handled bool, events []string)
 }
 
 // ClockSane is the earliest wall-clock time taken as set: a Deco has no
@@ -625,6 +648,13 @@ func sections(cfg string) []string {
 }
 
 func (x *Session) upgrade(version, url string, now time.Time, o *Outcome) {
+	if x.OnUpgrade != nil {
+		if ok, ev := x.OnUpgrade.Upgrade(version, url); ok {
+			o.Events = append(o.Events, ev...)
+			o.Immediate = true
+			return
+		}
+	}
 	// Never download or apply anything. Report the target version and fake
 	// a reboot so the controller does not loop on the upgrade.
 	host := url
@@ -662,6 +692,11 @@ func (x *Session) setdefault(o *Outcome) {
 	o.Changed = true
 	o.Immediate = true
 	o.Reset = true
+	if x.OnSetDefault != nil {
+		o.Events = append(o.Events, "setdefault: back to the factory key; the unit itself is reset to its factory default")
+		x.OnSetDefault.SetDefault()
+		return
+	}
 	o.Events = append(o.Events, "setdefault: back to the factory key (the AP itself is not reset)")
 }
 

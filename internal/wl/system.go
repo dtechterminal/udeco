@@ -61,11 +61,22 @@ func (c *Collector) readSystem(s *apstate.Snapshot) error {
 		s.MAC = strings.ToLower(strings.TrimSpace(a))
 	}
 	if addrs, err := c.ifAddrs(c.opt.Bridge); err == nil {
+		// IP is the first IPv4 that is not link-local: the link-local
+		// fallback (169.254.x.y/16) stays ahead of a lease that came after
+		// it, and is the unit's address only when there is no other
+		var first *net.IPNet
 		for _, a := range addrs {
-			if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil {
-				s.IP, s.Netmask = n.IP.String(), net.IP(n.Mask).String()
-				break
+			n, ok := a.(*net.IPNet)
+			if !ok || n.IP.To4() == nil {
+				continue
 			}
+			s.IPv4s = append(s.IPv4s, n.String())
+			if first == nil || first.IP.IsLinkLocalUnicast() && !n.IP.IsLinkLocalUnicast() {
+				first = n
+			}
+		}
+		if first != nil {
+			s.IP, s.Netmask = first.IP.String(), net.IP(first.Mask).String()
 		}
 	}
 	if r, err := c.readFile("/proc/net/route"); err == nil {

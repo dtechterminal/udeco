@@ -66,8 +66,11 @@ func (m *Manager) plan(ctx context.Context) (plan, error) {
 		}
 	}
 	// R14/R17: management first, but never while an upgrade is in flight
-	// or the boot chain may still be starting it.
-	if len(p.guard.Upgrade) == 0 && len(p.guard.Boot) == 0 {
+	// or the boot chain may still be starting it. The boot chain holds only
+	// until BootHoldMax of uptime (phy.go bootHeld): one boot script that
+	// never returns must not keep TP-Link's management up for good.
+	bootHold := m.bootHeld(p.guard)
+	if len(p.guard.Upgrade) == 0 && !bootHold {
 		add(phaseFirst)
 	}
 	add(phaseRestarters)
@@ -118,7 +121,7 @@ func (m *Manager) plan(ctx context.Context) (plan, error) {
 			lines = append(lines, f.Detail)
 		}
 	}
-	p.steps = append(p.steps, m.phySteps(ctx, procs, p.guard, lines)...)
+	p.steps = append(p.steps, m.phySteps(ctx, procs, bootHold || len(p.guard.Upgrade) > 0, lines)...)
 	return p, errors.Join(errs...)
 }
 

@@ -157,6 +157,13 @@ func (a *agent) observeReading(s *apstate.Snapshot, f map[string]any) {
 	t := a.topo
 	ports := ethPorts(s)
 	gw := gatewayMAC(s)
+	// a pinned controller that is the gateway is known by its pinned MAC
+	// (ctlid.go): an impostor answering ARP for the address moves neither
+	// the uplink nor the guests' only L2 peer. A pin suspended as maybe
+	// stale is not: the ARP-derived MAC then (ctlid.go)
+	if p := a.pin.Load(); p != nil && p.IP == s.Gateway && !a.pinSuspended.Load() {
+		gw = p.MAC
+	}
 	fdbPort := fdbPortOf(s, gw)
 	if fdbPort != "" {
 		t.fdbSeen[fdbPort] = now

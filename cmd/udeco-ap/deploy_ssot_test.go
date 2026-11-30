@@ -412,7 +412,9 @@ func TestUnitLayout(t *testing.T) {
 }
 
 // The single-instance lock has one name: the documents that name the file
-// name the agent's (the audit's requirement once said udeco-ap.lock).
+// name the agent's (the audit's requirement once said udeco-ap.lock). The
+// one other lock in the run directory is the event ring's writers'
+// (eventsLockFile).
 func TestDocsLockName(t *testing.T) {
 	lock := "`" + unit.RunDir + "/" + lockName + "`"
 	repotest.MustContain(t, "docs/deco/agent-design.md", "on "+lock)
@@ -420,7 +422,7 @@ func TestDocsLockName(t *testing.T) {
 	other := regexp.MustCompile(regexp.QuoteMeta(unit.RunDir) + `/[A-Za-z0-9_.-]*\.lock`)
 	for _, rel := range repotest.Markdown(t) {
 		for _, m := range other.FindAllString(repotest.Read(t, rel), -1) {
-			if m != unit.RunDir+"/"+lockName {
+			if m != unit.RunDir+"/"+lockName && m != unit.RunDir+"/"+eventsLockFile {
 				t.Errorf("%s names the lock %s; the agent's is %s", rel, m, unit.RunDir+"/"+lockName)
 			}
 		}
@@ -569,7 +571,7 @@ func TestDeploySuperviseLine(t *testing.T) {
 	}
 
 	// the rollback, built as the script builds it
-	i, j := strings.Index(script, "\nmark_re="), strings.Index(script, "\nif [ \"$no_start\" = 1 ]; then\n")
+	i, j := strings.Index(script, "\nmark_re="), strings.Index(script, "\nif [ \"$persist_ok\" != 1 ]; then\n")
 	if i < 0 || j < i || !strings.Contains(script[i:j], "\nrollback=") {
 		t.Fatal("deploy/deco-ap.sh no longer builds its rollback from $MARK")
 	}

@@ -1,0 +1,247 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# What tools/deco-fw/build.sh takes out of the stock X20 rootfs, and what
+# it must leave (docs/deco/firmware-design.md section 11; the owner's
+# firmware plan, gist udeco-firmware-plan.md: its STRIP, KEEP and VERIFY
+# lists stand for phase 1).
+#
+# One entry per line, "#" starts a comment:
+#   service NAME [prod]  /etc/rc.d/[SK]??NAME and /etc/init.d/NAME
+#   link NAME [prod]     /etc/rc.d/[SK]??NAME only (the script stays: a
+#                        kept script still calls it)
+#   path PATH [prod]     a file, symlink or directory, relative to /; a
+#                        glob (lib/libfoo.so*) names every match
+#   keep NAME            a service that must still have its S link after
+#                        the strip (KEEP and VERIFY: build.sh fails if an
+#                        entry above took one out)
+# "prod" entries are left in a --dev build. Every service, link and path
+# named must exist in the stock image: a stale entry fails the build.
+# Removing a binary must not break a shared library another one needs:
+# build.sh runs deco_fw_tool.py elfdeps on the result.
+
+# ---------------------------------------------------------------- STRIP
+# Cloud
+service cloud_account
+service cloud_brd
+service cloud_client
+service cloud_https
+service cloud_pfclient
+service cloud_proxy
+service cloud_report
+# Security / AV
+service avirasentinelfull
+service avirasentinellite
+service aviraservicemaster
+service aviraserviceselector
+service tp_security
+service basic_security
+service safesearch
+# Smart home
+service iot-netdev
+service iot-tapo
+service iot-tpra
+service iot-wifi-center
+service philips-hue
+service smart_home
+# Parental / QoS
+service parental_control
+service family_time
+service app-qos
+service app-dpi
+service app-classifier
+service qos
+service blocking
+service url_class
+service tfstats
+# Mesh
+service tipc-server
+# Guest
+service guest-bandwidth
+service guest-schedule
+# WAN / routing
+service ddns
+service miniupnpd
+service iptv
+service passthrough.init
+service nat
+service ndppd
+service radvd
+service improxy
+# Web UI
+service uhttpd
+service uhttpd-fw
+service domain_login
+service luarsa_keys_gen
+# Misc
+service access_client
+service access_control
+service client_mgmt
+service dhcp_hook_d
+service dnsproxy
+service handheld_radar
+service leds_night_mode
+service msg_server
+service msgcenter
+service networkx
+service plc-led
+service postcenter
+service reboot_schedule
+service time_settings
+# tpmodules (S30) starts tddp, TP-Link's UDP debug protocol
+service tpmodules
+service zzzmonit
+
+# --------------------------------------------- listeners (design I5, §11)
+# No telnet in any build (it has no rc.d link: started by hand or by
+# tmpsvr); no tmpsvr (its cron check restarts it); TP-Link's dropbear only
+# in a --dev build, where build.sh makes it key-only (-s -g).
+service telnet
+path usr/sbin/telnetd
+service tmpsvr
+path usr/bin/tmpsvr
+path usr/sbin/tmpsvr_check
+path usr/bin/tddp
+service dropbear prod
+path usr/sbin/dropbear prod
+path usr/sbin/uhttpd
+
+# --------------------------------------------------------- PHYs (I1)
+# phyLinkDown_again (S26) powers the PHYs down again after netifd, until
+# wan (S84) powers them up: phy_restore (S12) has powered them up and they
+# stay up. The script stays (nothing else calls it, but it is stock's).
+link phyLinkDown_again
+
+# ---------------------------------------------------- the lease (R20)
+# The agent's own DHCP client holds br-lan's lease (cmd/udeco-ap
+# dhcp_udecofw.go). smartipd starts udhcpc only on events from TP-Link's
+# daemons (rc.2 sat with no DHCP at all beside it), and with no lease in
+# AP mode it turns on a DHCP server of its own on 192.168.0.1 (the UCG's
+# address). The smartip script goes too: TP-Link's domain_login hotplug
+# scripts run "/etc/init.d/smartip restart", which would start it again.
+service smartipd
+path etc/init.d/smartip
+path usr/bin/smartipd
+
+# ------------------------------------------- the stripped services' files
+# room for the agent in the 175-LEB squashfs (stock leaves 57 KiB free)
+path usr/lib/dpi
+path usr/sbin/app-dpi
+path usr/bin/app-classifier
+path usr/sbin/url-class
+path usr/sbin/tfstats
+path usr/bin/snort
+path etc/snort
+path etc/snort-auc
+path usr/bin/avira
+path usr/sbin/aviraservice
+path usr/bin/cloud-brd
+path usr/bin/cloud-client
+path usr/bin/cloud-https
+path usr/bin/cloud-pfclient
+path usr/bin/cloud-proxy
+path usr/sbin/cloud-report
+path usr/bin/iot-netdev
+path usr/bin/iot-tapo
+path usr/bin/iot-tpra
+path usr/bin/iot-wifi-center
+path usr/bin/philips-hue
+path usr/sbin/tipc-server
+path usr/sbin/miniupnpd
+path usr/sbin/ndppd
+path usr/sbin/radvd
+path usr/sbin/improxy
+path usr/bin/access_client
+path usr/bin/client_mgmt
+path etc/client-mgmt
+path usr/bin/dhcp_hook_d
+path usr/bin/dnsproxy
+path usr/sbin/handheld_radar
+path usr/bin/msg_server
+path usr/bin/msgcenterd
+path usr/bin/rsched
+path usr/bin/safesearchd
+path usr/bin/speed-test
+path usr/sbin/ddns
+# the web UI (uhttpd is gone)
+path www
+
+# shared libraries nothing left needs: no file in the stripped tree has
+# them as DT_NEEDED or names them (dlopen), checked against the 1.3.0
+# rootfs; build.sh's elfdeps check fails the build if that changes
+# sanitizer runtimes
+path lib/libasan.so*
+path lib/libubsan.so*
+# IPsec VPN (router mode)
+path lib/libcharon.so*
+path lib/libstrongswan.so*
+path lib/libvici.so*
+# DLNA media server and what only it uses
+path lib/libbdlna*.so
+path lib/libbmedia.so
+path lib/libb_playback_ip.so
+path lib/libsqlite3.so*
+path lib/libjpeg.so.9
+# snort's and avira's (both stripped above)
+path usr/lib/daq
+path usr/lib/libdaq.so*
+path usr/lib/libsfbpf.so*
+path usr/lib/libauc.so*
+# no user left
+path lib/libstlport.so*
+path lib/libwifihttp.so
+path lib/libzebra.so.1
+path lib/libevent_core-2.0.so.5*
+path lib/libwebsockets.so
+path usr/lib/libwebsockets.so*
+path usr/lib/libuv.so*
+path usr/lib/libsodium.so*
+path usr/lib/libwolfssl.so*
+# packet capture: kept in a --dev build
+path sbin/tcpdump prod
+path lib/libpcap.so* prod
+path usr/lib/libpcap.so* prod
+
+# ----------------------------------------------------------------- KEEP
+keep sysfixtime
+keep boot
+keep system
+keep sysctl
+keep phyLinkDown
+keep log
+keep fstab
+keep network
+keep sysmode
+keep lan
+keep switch
+keep firewall
+keep ipv6-firewall
+keep repacd
+keep wan
+keep tpbr
+keep powermanager
+keep wifi
+keep bcm_cpu_affinity
+keep bcmtm
+keep led
+keep leds
+keep cron
+keep done
+keep zzz
+keep sysntpd
+
+# --------------------------------------- VERIFY (kept until bench-tested)
+keep awn
+keep server-probe
+keep sync-server
+keep nrd
+keep iot_network
+keep blacklist
+keep apsd
+keep wpsd
+keep guest_eth
+keep iptrigger
+keep imsnoop
+keep conn-indicator
+keep group-key
+keep reload_config
+keep tsched

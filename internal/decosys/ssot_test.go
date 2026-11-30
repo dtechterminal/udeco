@@ -3,7 +3,6 @@
 package decosys
 
 import (
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -75,19 +74,15 @@ func TestDeployScriptHookPaths(t *testing.T) {
 	}
 }
 
-// The reset wrapper logs each of its three outcomes under the agent's
-// syslog tag, and under no other.
-func TestResetWrapperTag(t *testing.T) {
-	tags := regexp.MustCompile(`(?m)^\s*logger -t (\S+) "reset button `).FindAllStringSubmatch(resetWrapper(resetBackup), -1)
-	if len(tags) != 3 {
-		t.Fatalf("the wrapper has %d logger lines, want 3:\n%s", len(tags), resetWrapper(resetBackup))
-	}
-	for _, m := range tags {
-		if m[1] != SyslogTag {
-			t.Errorf("the wrapper logs with the tag %q, want SyslogTag %q", m[1], SyslogTag)
+// The rc.d links the udeco firmware hook watch looks for (imageHooks) are
+// the ones tools/deco-fw/build.sh makes: S<START><name> for each overlay
+// init script.
+func TestImageHooksAreTheOverlayLinks(t *testing.T) {
+	for _, h := range imageHooks {
+		text := repotest.Read(t, "firmware/deco-x20/overlay/etc/init.d/"+h.init)
+		if want := "S" + repotest.ShellVar(t, text, "START") + h.init; h.link != want {
+			t.Errorf("imageHooks has %s for %s; build.sh links %s", h.link, h.init, want)
 		}
 	}
-	if n := strings.Count(resetWrapper(resetBackup), "logger"); n != len(tags) {
-		t.Errorf("the wrapper has logger %d times, %d of them with the tag", n, len(tags))
-	}
+	repotest.MustContain(t, "tools/deco-fw/build.sh", `ln -s "../init.d/$n" "$root/etc/rc.d/S$s$n"`)
 }

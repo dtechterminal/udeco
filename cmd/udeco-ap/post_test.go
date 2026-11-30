@@ -156,7 +156,8 @@ func TestHTTPPostTimeoutAndCancel(t *testing.T) {
 }
 
 func TestHTTPPostRefusesOtherURLs(t *testing.T) {
-	for _, u := range []string{"https://127.0.0.1:8443/inform", "ftp://127.0.0.1/x", "http:///inform", "http://user:pw@127.0.0.1/inform", "::"} {
+	for _, u := range []string{"https://127.0.0.1:8443/inform", "ftp://127.0.0.1/x", "http:///inform", "http://user:pw@127.0.0.1/inform", "::",
+		"http://unifi:8080/inform"} { // a name is refused before any lookup (ctlfind resolves it)
 		if _, _, err := httpPost(context.Background(), u, nil, time.Second); err == nil {
 			t.Errorf("%s accepted", u)
 		}

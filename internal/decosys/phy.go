@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -36,7 +37,16 @@ import (
 //     time one was seen, so a replug's own "up" always comes first;
 //   - nothing while TP-Link's boot scripts or a firmware upgrade run
 //     (Guard): the boot chain powers every PHY down on purpose
-//     (/etc/init.d/phyLinkDown) and up again later;
+//     (/etc/init.d/phyLinkDown) and up again later. The boot chain holds
+//     only until BootHoldMax of uptime (bootHeld): a boot script that never
+//     returns keeps S84 wanDetection, the only boot-time phyLinkUp, from
+//     ever running, and the PHYs would stay down for good;
+//   - with no log line at all, a sweep (phySweep) makes every Ethernet port
+//     that has no carrier, is not in the loop guard's record and was not
+//     swept for PHYRetry a candidate: a PHY the boot chain left powered
+//     down is found too. It acts only on a PHY ethctl reports powered down
+//     (an unreadable state is left alone), after the same settle and
+//     retry;
 //   - the PHY state is read with `ethctl <port> phy-power` ("Interface
 //     eth1 phy power status is down."): a port reported powered up is left
 //     alone (no carrier there is a cable, not smartipd); an unreadable
@@ -57,8 +67,17 @@ const (
 	// the last ethctl phy-power is powered up (Options.PHYSettle).
 	DefaultPHYSettle = 30 * time.Second
 	// DefaultPHYRetry: the shortest time between two power-ups of one port
-	// (Options.PHYRetry).
+	// (Options.PHYRetry), and between two sweeps of one port.
 	DefaultPHYRetry = 5 * time.Minute
+	// BootHoldMax: up to this uptime a running rc.d boot chain
+	// (Guard.Boot) holds the PHY repair and the management stop
+	// (phaseFirst, plan.go); past it, it no longer does. It is the agent's
+	// boot-gate give-up (cmd/udeco-ap gateGiveUp, 600 s), so the gate and
+	// these holds end together: a boot script that never returns (S45firewall
+	// sourcing a /data/persist_shell.sh that ran the launcher in the
+	// foreground) must not keep the unit's Ethernet down and TP-Link's
+	// management up for good. An unreadable uptime keeps the hold.
+	BootHoldMax = 600 * time.Second
 )
 
 // phyTrigger matches the smartipd log lines (already filtered by
@@ -80,6 +99,8 @@ type phyPort struct {
 	since  time.Time // evidence of a power-down first seen (zero: nothing to check)
 	busy   time.Time // an ethctl phy-power for this port last seen running
 	upAt   time.Time // the last power-up run
+	swept  time.Time // the last sweep that made the port a candidate
+	sweep  bool      // the current evidence is the sweep's alone (no smartipd sign)
 	waited bool      // "rate-limited" logged for the current evidence
 }
 
@@ -155,10 +176,80 @@ func (m *Manager) phyRetry() time.Duration {
 	return DefaultPHYRetry
 }
 
-// phySteps records this pass's evidence (the running ethctl processes and
-// the new smartipd log lines) and returns the power-up steps due. Callers
-// hold m.mu.
-func (m *Manager) phySteps(ctx context.Context, procs []proc, g Guard, lines []string) []Step {
+// uptime reads /proc/uptime; ok is false when it cannot be read.
+func (m *Manager) uptime() (time.Duration, bool) {
+	b, err := os.ReadFile(filepath.Join(m.o.Root, "proc/uptime"))
+	if err != nil {
+		return 0, false
+	}
+	f := strings.Fields(string(b))
+	if len(f) == 0 {
+		return 0, false
+	}
+	s, err := strconv.ParseFloat(f[0], 64)
+	if err != nil || s < 0 {
+		return 0, false
+	}
+	return time.Duration(s * float64(time.Second)), true
+}
+
+// bootHeld reports whether g's running boot chain still holds the PHY
+// repair and the management stop: it does while the uptime is below
+// BootHoldMax, or cannot be read. Callers hold m.mu.
+func (m *Manager) bootHeld(g Guard) bool {
+	if len(g.Boot) == 0 {
+		return false
+	}
+	up, ok := m.uptime()
+	if !ok || up < BootHoldMax {
+		return true
+	}
+	m.note("boot-hold-expired", fmt.Sprintf("ALERT: the rc.d boot chain still runs at uptime %s (%s): past %s it no longer holds the PHY repair or the stop of TP-Link's management",
+		up.Round(time.Second), g.Boot[0], BootHoldMax))
+	return false
+}
+
+// loopGuardPorts returns the ports in the loop guard's record
+// (Options.LoopGuardFile).
+func (m *Manager) loopGuardPorts() map[string]bool {
+	held := map[string]bool{}
+	if m.o.LoopGuardFile == "" {
+		return held
+	}
+	lines, _ := m.readLines(m.o.LoopGuardFile)
+	for _, l := range lines {
+		if f := strings.Fields(l); len(f) > 0 {
+			held[f[0]] = true
+		}
+	}
+	return held
+}
+
+// phySweep makes every Ethernet port without carrier a candidate that has
+// no evidence yet, is not in the loop guard's record and was not swept for
+// PHYRetry: a PHY powered down with no smartipd line (the boot chain's
+// phyLinkDown, never followed by its phyLinkUp) is found too. Callers hold
+// m.mu.
+func (m *Manager) phySweep(now time.Time) {
+	held := m.loopGuardPorts()
+	for _, p := range m.ethPorts() {
+		st := m.phy[p]
+		if !st.since.IsZero() || held[p] || m.carrier(p) {
+			continue
+		}
+		if !st.swept.IsZero() && now.Sub(st.swept) < m.phyRetry() {
+			continue
+		}
+		st.since, st.swept, st.sweep, st.waited = now, now, true, false
+		m.phy[p] = st
+	}
+}
+
+// phySteps records this pass's evidence (the running ethctl processes, the
+// new smartipd log lines and the sweep) and returns the power-up steps
+// due. hold is true while a firmware upgrade runs or the boot chain holds
+// (bootHeld). Callers hold m.mu.
+func (m *Manager) phySteps(ctx context.Context, procs []proc, hold bool, lines []string) []Step {
 	now := m.now()
 	busy := false
 	for _, pr := range procs {
@@ -172,8 +263,11 @@ func (m *Manager) phySteps(ctx context.Context, procs []proc, g Guard, lines []s
 		}
 		st := m.phy[ifc]
 		st.busy = now
-		if op == "down" && st.since.IsZero() {
-			st.since, st.waited = now, false
+		if op == "down" {
+			if st.since.IsZero() {
+				st.since, st.waited = now, false
+			}
+			st.sweep = false
 		}
 		m.phy[ifc] = st
 	}
@@ -191,15 +285,18 @@ func (m *Manager) phySteps(ctx context.Context, procs []proc, g Guard, lines []s
 			ports = m.ethPorts()
 		}
 		for _, p := range ports {
-			if st := m.phy[p]; st.since.IsZero() {
+			st := m.phy[p]
+			if st.since.IsZero() {
 				st.since, st.waited = now, false
-				m.phy[p] = st
 			}
+			st.sweep = false
+			m.phy[p] = st
 		}
 	}
-	if busy || len(g.Boot) > 0 || len(g.Upgrade) > 0 {
+	if busy || hold {
 		return nil
 	}
+	m.phySweep(now)
 	var due []string
 	for _, p := range slices.Sorted(maps.Keys(m.phy)) {
 		st := m.phy[p]
@@ -224,9 +321,10 @@ func (m *Manager) phySteps(ctx context.Context, procs []proc, g Guard, lines []s
 			continue
 		}
 		power := m.phyPower(ctx, ethctl, p)
-		if power == "up" {
-			// powered, no link: a cable or the far end, not smartipd
-			st.since = time.Time{}
+		if power == "up" || st.sweep && power != "down" {
+			// powered, no link: a cable or the far end, not smartipd; the
+			// sweep acts only on a PHY ethctl reports powered down
+			st.since, st.sweep = time.Time{}, false
 			m.phy[p] = st
 			continue
 		}
@@ -240,6 +338,9 @@ func (m *Manager) phySteps(ctx context.Context, procs []proc, g Guard, lines []s
 			continue
 		}
 		why := fmt.Sprintf("smartipd powered its PHY down (B6); PHY %s and no carrier %s after the last ethctl", orUnknown(power), m.phySettle())
+		if st.sweep {
+			why = fmt.Sprintf("PHY %s and no carrier for %s with no smartipd line (sweep: the boot chain's phyLinkDown or smartipd left it down)", orUnknown(power), m.phySettle())
+		}
 		cmd := []string{ethctl, p, "phy-power", "up"}
 		steps = append(steps, Step{Kind: KindPHY, Target: p, Reason: why, Cmd: cmd,
 			do: func(ctx context.Context) error {
@@ -248,7 +349,7 @@ func (m *Manager) phySteps(ctx context.Context, procs []proc, g Guard, lines []s
 				st := m.phy[p]
 				st.upAt = m.now()
 				if err == nil {
-					st.since, st.waited = time.Time{}, false
+					st.since, st.waited, st.sweep = time.Time{}, false, false
 				}
 				m.phy[p] = st
 				return err

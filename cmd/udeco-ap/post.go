@@ -75,6 +75,12 @@ func httpPost(ctx context.Context, rawURL string, body []byte, timeout time.Dura
 	if err != nil {
 		return 0, nil, err
 	}
+	// The client never resolves a name (that would use the host's own
+	// resolver): ctlfind turns a name into an address through the lease's
+	// resolvers first (firmware-design.md §3.3).
+	if h, _, err := net.SplitHostPort(host); err != nil || net.ParseIP(h) == nil {
+		return 0, nil, fmt.Errorf("inform url %q: the host is not an IP address (unresolved)", rawURL)
+	}
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)

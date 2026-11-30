@@ -19,10 +19,13 @@ import (
 // controllerWindow writes no marker and forces no observe: the start waits
 // crashBackoff. An older answer (or none) forces observe as before.
 func TestStartGuardRecentInform(t *testing.T) {
+	stockOnly(t) // observe, hand-back or stock defaults: not in udeco firmware builds
 	var slept []time.Duration
 	crashSleep = func(d time.Duration) { slept = append(slept, d) }
 	t.Cleanup(func() { crashSleep = time.Sleep })
-	cfg := &Config{Takeover: true}
+	// nothing answers ARP for the controller (absent: TestCrashLoopReach)
+	stubCrashARP(t, func(ip string) string { return arpingOut(ip) })
+	cfg := &Config{Takeover: true, InformURL: "http://192.168.0.1:8080/inform"}
 	for _, c := range []struct {
 		ago    int // s since the answered inform; < 0: none
 		forced bool
@@ -82,6 +85,7 @@ func TestInformOKRecord(t *testing.T) {
 // the marker is moved aside, the event logged, the run ends (nil) without
 // a takeover handle; with the marker unmovable the agent keeps observing.
 func TestForcedObserveReleasedByController(t *testing.T) {
+	stockOnly(t) // observe, hand-back or stock defaults: not in udeco firmware builds
 	h := newHarness(t, func(c *Config, o *options) {
 		c.Takeover, c.Apply = true, true
 		o.forceObserve = "marker /tp_data/udeco/force-observe: test"

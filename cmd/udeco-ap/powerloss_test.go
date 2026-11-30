@@ -29,6 +29,7 @@ func countRingEvents(t *testing.T, root, what string) int {
 // ring's history pushed out). It goes there once a boot; every start
 // still logs it.
 func TestForcedObserveEventOncePerBoot(t *testing.T) {
+	stockOnly(t) // observe, hand-back or stock defaults: not in udeco firmware builds
 	h := newHarness(t, func(c *Config, o *options) {
 		c.Takeover, c.Apply = true, true
 		o.forceObserve = "crash loop"

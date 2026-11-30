@@ -77,7 +77,7 @@ func (a *Applier) Apply(ctx context.Context, p Plan) error {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
 	defer cancel()
 	if rerr := a.rollback(rctx, &p.Desired); rerr != nil {
-		return fmt.Errorf("bcmwifi: apply: %w; rollback: %v", err, rerr)
+		return fmt.Errorf("bcmwifi: apply: %w; rollback: %w", err, rerr)
 	}
 	return fmt.Errorf("bcmwifi: apply: %w (rolled back)", err)
 }
@@ -165,6 +165,10 @@ func (a *Applier) Rollback(ctx context.Context) error {
 				return nil
 			}
 		}
+		if a.o.NoHandBack {
+			a.o.Logf("bcmwifi: dry-run rollback: no last-good, and no hand-back (NoHandBack)")
+			return ErrNoHandBack
+		}
 		st, _, err := a.handbackSteps(ctx)
 		a.logPlan("dry-run hand back to TP-Link", Plan{Steps: st})
 		return err
@@ -180,6 +184,10 @@ func (a *Applier) Rollback(ctx context.Context) error {
 func (a *Applier) HandBack(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.o.NoHandBack {
+		a.o.Logf("bcmwifi: hand-back refused (NoHandBack): the radios stay the agent's")
+		return ErrNoHandBack
+	}
 	if a.o.DryRun {
 		st, _, err := a.handbackSteps(ctx)
 		a.logPlan("dry-run hand back to TP-Link", Plan{Steps: st})
@@ -192,7 +200,8 @@ func (a *Applier) HandBack(ctx context.Context) error {
 // last-good apply plus its verification, then a hand-back.
 const rollbackTimeout = 3 * time.Minute
 
-// rollback restores last-good unless it equals failed, else hands back.
+// rollback restores last-good unless it equals failed, else hands back
+// (with NoHandBack: leaves the radios as they are, ErrNoHandBack).
 func (a *Applier) rollback(ctx context.Context, failed *Desired) error {
 	lg, err := a.loadLastGood()
 	if err != nil {
@@ -211,7 +220,15 @@ func (a *Applier) rollback(ctx context.Context, failed *Desired) error {
 				}
 			}
 		}
+		if a.o.NoHandBack {
+			a.o.Logf("bcmwifi: last-good did not come up (%v); no hand-back (NoHandBack): the radios are left as they are", err)
+			return ErrNoHandBack
+		}
 		a.o.Logf("bcmwifi: last-good did not come up (%v); handing Wi-Fi back to TP-Link", err)
+	}
+	if a.o.NoHandBack {
+		a.o.Logf("bcmwifi: no last-good to roll back to; no hand-back (NoHandBack): the radios are left as they are")
+		return ErrNoHandBack
 	}
 	return a.handback(ctx)
 }

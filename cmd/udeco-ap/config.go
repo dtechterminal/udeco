@@ -10,13 +10,12 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/dtechterminal/udeco/internal/bcmwifi"
-	"github.com/dtechterminal/udeco/internal/decosys"
-	"github.com/dtechterminal/udeco/internal/device"
 	"github.com/dtechterminal/udeco/internal/inform"
 	"github.com/dtechterminal/udeco/internal/jioports"
 	"github.com/dtechterminal/udeco/internal/models"
@@ -33,7 +32,7 @@ type Config struct {
 	InformURL string `json:"inform_url"` // http://<controller>:8080/inform (IPv4 host)
 	ConsoleIP string `json:"console_ip"` // the only address allowed to SSH-adopt on SSHDPort
 	Model     string `json:"model"`      // models.DecoAgentModel on a Deco (the default); a models.JCOW414Models code on platform jio-mtk
-	SSHDPort  int    `json:"sshd_port"`  // SSH-adopt responder (default decosys.DefaultSSHDPort); never 22 (the unit's real dropbear)
+	SSHDPort  int    `json:"sshd_port"`  // SSH-adopt responder (default decosys.DefaultSSHDPort; 22 on udeco firmware); never 22 (the unit's real dropbear) but on udeco firmware
 	Takeover  bool   `json:"takeover"`   // false = observe: inform only, nothing on the unit changes
 	Apply     bool   `json:"apply"`      // takeover: apply the controller's Wi-Fi (false = plans logged only)
 	Egress    bool   `json:"egress"`     // takeover: block the unit's own traffic beyond the LAN
@@ -273,7 +272,67 @@ type Config struct {
 	// ControllerLossS is that silence. Seconds; range and default:
 	// controllerLossKey (never under controllerWindow).
 	ControllerLossS int `json:"controller_loss_s,omitempty"`
+	// ControllerMAC (Deco only) is the controller's MAC on br-lan, which
+	// pins the inform host's neighbour entry before the first reply that
+	// decodes with the device key does (ctlid.go); a pin from such a reply
+	// (/tp_data/udeco/controller.json) wins over it. A unicast MAC, never
+	// TP-Link's CFE recovery MAC (cfeRecoveryMAC).
+	ControllerMAC string `json:"controller_mac,omitempty"`
+	// ControllerLossAction (takeover, Deco only) is what a controller
+	// silent for controller_loss_s, and absent (nothing answers ARP for
+	// its address, its pinned MAC not in br-lan's FDB: ctlid.go), gets:
+	// lossRescue (the default) keeps the takeover on last-good and asks for
+	// the rescue SSH; lossHandBack hands the unit back to TP-Link as
+	// controller_loss did before. A controller still present (or an
+	// impostor answering for its address) never gets a hand-back.
+	ControllerLossAction string `json:"controller_loss_action,omitempty"`
+	// RescuePort (Deco only) is the key-only break-glass SSH's port
+	// (rescue.go: the agent's server, and `udeco-ap -rescue-sshd` that
+	// deploy/rescue.sh starts with no agent running; the keys are
+	// /tp_data/udeco/rescue_authorized_keys); 0 = defaultRescuePort.
+	// Never 22 or sshd_port.
+	RescuePort int `json:"rescue_port,omitempty"`
+	// RescueAfterS (takeover, Deco only) is how long the controller may
+	// stay silent before the agent asks for the rescue SSH (it touches
+	// /tmp/udeco/rescue-open, and takes it away again at the next answered
+	// inform). Seconds; range and default: rescueAfterKey.
+	RescueAfterS int `json:"rescue_after_s,omitempty"`
+	// RescueOpen (Deco only): rescueOpenAuto (the default) opens the
+	// rescue SSH only while it has a reason (rescue.go, deploy/rescue.sh);
+	// rescueOpenAlways keeps it open.
+	RescueOpen string `json:"rescue_open,omitempty"`
+	// UpdateChannel (Deco; both builds) is the self-update from GitHub
+	// releases (update.go): updateStable (the default) checks update_repo's
+	// latest release every update_check_s and installs a newer signed
+	// udeco bundle (an agent on stock firmware; the whole image on udeco
+	// firmware, reported for a CFE flash, not downloaded, until A/B is
+	// proven); updateOff
+	// checks nothing (the controller's upgrade command still takes a
+	// signed bundle). Ignored on platform jio-mtk (no bundle).
+	UpdateChannel string `json:"update_channel,omitempty"`
+	// UpdateRepo is the owner/name of the GitHub repository whose
+	// releases are checked; "" = defaultUpdateRepo. Releases there must be
+	// signed with the key built into the agent.
+	UpdateRepo string `json:"update_repo,omitempty"`
+	// UpdateCheckS is how often the latest release is checked (with
+	// ±10 % jitter). Seconds; range and default: updateCheckKey.
+	UpdateCheckS int `json:"update_check_s,omitempty"`
+	// UpdateFlash: updateFlashAuto (the default) installs what verifies;
+	// updateOff only reports a verified newer version. On udeco firmware
+	// auto still writes no flash until the A/B switch is proven
+	// (internal/fwupdate abSlotSwitchVerified).
+	UpdateFlash string `json:"update_flash,omitempty"`
 }
+
+// The values of controller_loss_action and rescue_open, and rescue_port's
+// default (deploy/rescue.sh PORT is the same).
+const (
+	lossRescue        = "rescue"
+	lossHandBack      = "handback"
+	rescueOpenAuto    = "auto"
+	rescueOpenAlways  = "always"
+	defaultRescuePort = 2022
+)
 
 // The values of the log key.
 const (
@@ -306,6 +365,9 @@ var (
 	// at least controllerWindow (reach.go), so a controller that counts as
 	// reachable never sees one
 	controllerLossKey = secondsKey{name: "controller_loss_s", min: 600, max: 86400, def: 900}
+	// rescue_after_s, the controller's silence before the agent asks for
+	// the rescue SSH
+	rescueAfterKey = secondsKey{name: "rescue_after_s", min: 60, max: 86400, def: 600}
 )
 
 // check refuses a set value (v != 0) outside the key's range.
@@ -364,7 +426,10 @@ func (c *Config) decoOnlyKeys() []keySet {
 	return []keySet{{"hotspot2", c.Hotspot2}, {"egress", c.Egress},
 		{"twt", c.TWT != nil}, {"uplink_ssid_down", c.UplinkSSIDDown != nil},
 		{"uplink_gateway_down", c.UplinkGatewayDown}, {"rx_desense", c.RxDesense},
-		{"controller_loss", c.ControllerLoss != nil}, {controllerLossKey.name, c.ControllerLossS != 0}}
+		{"controller_loss", c.ControllerLoss != nil}, {controllerLossKey.name, c.ControllerLossS != 0},
+		{"controller_mac", c.ControllerMAC != ""}, {"controller_loss_action", c.ControllerLossAction != ""},
+		{"rescue_port", c.RescuePort != 0}, {rescueAfterKey.name, c.RescueAfterS != 0},
+		{"rescue_open", c.RescueOpen != ""}}
 }
 
 // jioOnlyKeys are the keys only platform jio-mtk takes
@@ -412,6 +477,25 @@ func (c *Config) controllerLossAfter() time.Duration {
 	return max(controllerLossKey.of(c.ControllerLossS), controllerWindow)
 }
 
+// controllerLossAction is controller_loss_action, lossRescue when absent.
+func (c *Config) controllerLossAction() string {
+	if c.ControllerLossAction == "" {
+		return lossRescue
+	}
+	return c.ControllerLossAction
+}
+
+// rescueAfter is rescue_after_s.
+func (c *Config) rescueAfter() time.Duration { return rescueAfterKey.of(c.RescueAfterS) }
+
+// rescuePort is rescue_port, defaultRescuePort when absent.
+func (c *Config) rescuePort() int {
+	if c.RescuePort == 0 {
+		return defaultRescuePort
+	}
+	return c.RescuePort
+}
+
 func (c *Config) loginLockFailOpen() time.Duration {
 	return loginLockFailOpenKey.of(c.LoginLockFailOpenS)
 }
@@ -457,17 +541,33 @@ func (c *Config) deprecations() []string {
 
 func loadConfig(path string) (*Config, error) {
 	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) && firmwareBuild {
+		// udeco firmware in factory default: no config yet, the defaults
+		// (a UniFi AP needs none to be found and adopted)
+		b, err = []byte("{}"), nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	return parseConfig(b)
 }
 
+// stateBase is the directory of the agent's state for the config at
+// cfgPath: the config's own directory, except on udeco firmware, where a
+// config may be the image's read-only /etc/udeco/udeco-ap.json
+// (/etc/init.d/udeco) and the state is always unit.DecoDir.
+func stateBase(cfgPath string) string {
+	if firmwareBuild {
+		return unit.DecoDir
+	}
+	return filepath.Dir(cfgPath)
+}
+
 // defaultConfig is what parseConfig starts from: the value of every key
 // with a default other than its zero value. deploy/deco-ap.sh writes the
 // same three into a new unit's config (TestDeployDefaultConfig).
 func defaultConfig() *Config {
-	return &Config{Model: models.DecoAgentModel, SSHDPort: decosys.DefaultSSHDPort, Log: logSyslog}
+	return &Config{InformURL: ctlfindDefaultInformURL, Model: models.DecoAgentModel, SSHDPort: defaultSSHDPort, Log: logSyslog}
 }
 
 func parseConfig(b []byte) (*Config, error) {
@@ -491,10 +591,12 @@ func (c *Config) validate() error {
 	// (post.go), and egress allows the controller by address (a name would
 	// need DNS, which egress blocks outside the LAN). The same check guards
 	// every later change of the URL (setparam, cmd set-adopt, SSH).
-	if err := device.CheckInformURL(c.InformURL); err != nil {
+	if err := checkConfigInformURL(c.InformURL); err != nil { // a firmware build also takes a name (ctlfind.go)
 		return fmt.Errorf("config: inform_url %q: %v (want http://<controller ipv4>:8080/inform)", c.InformURL, err)
 	}
-	if ip := net.ParseIP(c.ConsoleIP); ip == nil || ip.To4() == nil {
+	// udeco firmware may have no console: then no address may SSH-adopt
+	// (adoption is the controller's L3 adopt over the inform)
+	if ip := net.ParseIP(c.ConsoleIP); (ip == nil || ip.To4() == nil) && !(firmwareBuild && c.ConsoleIP == "") {
 		return fmt.Errorf("config: console_ip %q: want an IPv4 address", c.ConsoleIP)
 	}
 	c.Model = strings.ToUpper(c.Model)
@@ -546,7 +648,7 @@ func (c *Config) validate() error {
 	if ks := c.portKeys(); anySet(ks) && !c.jio() {
 		return errors.New("config: " + keyNames(ks) + " are for platform " + PlatformJio + " only")
 	}
-	if c.SSHDPort < 1 || c.SSHDPort > 65535 || c.SSHDPort == 22 {
+	if c.SSHDPort < 1 || c.SSHDPort > 65535 || c.SSHDPort == 22 && !firmwareBuild {
 		return fmt.Errorf("config: sshd_port %d: want 1-65535 and never 22 (the unit's own dropbear)", c.SSHDPort)
 	}
 	if c.Apply && !c.Takeover {
@@ -619,6 +721,44 @@ func (c *Config) validate() error {
 	}
 	if c.ControllerLossS != 0 && !c.controllerLoss() {
 		return errors.New("config: " + controllerLossKey.name + " needs controller_loss (not false)")
+	}
+	if c.ControllerMAC != "" {
+		mac, err := pinnableMAC(c.ControllerMAC)
+		if err != nil {
+			return fmt.Errorf("config: controller_mac %q: %v", c.ControllerMAC, err)
+		}
+		c.ControllerMAC = mac
+	}
+	if c.ControllerLossAction != "" && !c.Takeover {
+		return errors.New("config: controller_loss_action needs takeover (observe mode never changes the unit)")
+	}
+	switch c.ControllerLossAction {
+	case "", lossRescue, lossHandBack:
+	default:
+		return fmt.Errorf("config: controller_loss_action %q: want %s (the default) or %s", c.ControllerLossAction, lossRescue, lossHandBack)
+	}
+	if c.ControllerLossAction != "" && !c.controllerLoss() {
+		return errors.New("config: controller_loss_action needs controller_loss (not false)")
+	}
+	if c.RescueAfterS != 0 && !c.Takeover {
+		return errors.New("config: " + rescueAfterKey.name + " needs takeover (observe mode never changes the unit)")
+	}
+	if err := c.checkUpdate(); err != nil { // update.go
+		return err
+	}
+	if err := rescueAfterKey.check(c.RescueAfterS); err != nil {
+		return err
+	}
+	if p := c.RescuePort; p != 0 && (p < 1 || p > 65535 || p == 22 || p == c.SSHDPort) {
+		return fmt.Errorf("config: rescue_port %d: want 1-65535 (default %d), never 22 nor sshd_port", p, defaultRescuePort)
+	}
+	if !c.jio() && c.RescuePort == 0 && c.SSHDPort == defaultRescuePort {
+		return fmt.Errorf("config: sshd_port %d is rescue_port's default: set rescue_port to another port", c.SSHDPort)
+	}
+	switch c.RescueOpen {
+	case "", rescueOpenAuto, rescueOpenAlways:
+	default:
+		return fmt.Errorf("config: rescue_open %q: want %s (the default) or %s", c.RescueOpen, rescueOpenAuto, rescueOpenAlways)
 	}
 	if c.LoginLockFailOpenS != 0 && !c.loginLock() {
 		return errors.New("config: " + loginLockFailOpenKey.name + " needs the login lock (takeover and apply, login_lock not false)")

@@ -42,7 +42,7 @@ Status key:
 | Device SSH keys and site logins | Verified | Site SSH keys pushed from UniFi let the site user log in; root login stays key-only. |
 | Login lock (root logins) | Verified | While Device SSH Authentication is off and the controller answers, new connections to the unit's root login (Deco :22, Garage :23 and :22) are dropped; open sessions stay. 10 min without a controller reply, Device SSH on, observe mode or the agent's stop opens it again. `"login_lock": false` turns it off ([login-lock](docs/deco/features/login-lock.md)). Live 2026-11-20 on all four APs: locked within 30 s of Device SSH off, an open session kept working, Bedroom opened after 10 min of controller silence and relocked when it answered again, Device SSH on opened them in seconds. The crash path and the Garage launcher removal are not yet seen on a unit. |
 | Encrypted remote syslog | Verified | The controller's AES-GCM syslog format. |
-| Firmware upgrade | Not possible | By design: upgrade offers are answered and ignored. Ubiquiti firmware is never flashed. |
+| Firmware upgrade | Built (udeco bundles only) | The upgrade command and the GitHub release check take only a udeco bundle signed with the release key (see Updates below). Ubiquiti firmware is never downloaded or flashed. On stock firmware, Ubiquiti's upgrade offers are still answered and ignored. Not yet run on a unit, and no signed release exists yet. |
 | SNMP, mDNS bridge | Built | Off by default (`mdns_bridge` config key for the bridge). |
 
 ### SSIDs and security
@@ -160,14 +160,57 @@ while it has any limit, and back on when none are left. Details are in
   agent keeps the takeover and applies the next provision. Only a controller
   silent for 10 min makes it hand the unit back and drop to observe mode,
   and the controller's next answer ends that observe mode again.
+- **Controller identity (Deco).** After a reply that decodes with the
+  device key the agent pins the controller's MAC (`controller.json` next
+  to the config; `controller_mac` sets it before the first one) and keeps
+  it as a permanent neighbour, so a Deco in CFE recovery, whose bootloader
+  answers ARP for 192.168.0.1, cannot take the informs. An `arping` and
+  br-lan's FDB tell a controller that is present, an impostor at its
+  address (an event) and one that is absent.
 - **Controller loss (Deco).** With no inform answered for 10 min the LED
   turns steady red (TP-Link's "offline"; the uplink-loss blink, LED off and
   locate win over it), and green again at the next answer. With none for
-  `controller_loss_s` (900 s by default, never under 10 min) the agent
-  hands the unit back to TP-Link (its Wi-Fi, services and recovery, the
-  fences down) and observes until the controller answers again, then takes
-  over again, after a reboot too. Never while the controller answers.
-  `"controller_loss": false` keeps the takeover.
+  `controller_loss_s` (900 s by default, never under 10 min) and the
+  controller absent, `controller_loss_action` `rescue` (the default) keeps
+  the takeover and asks for the rescue SSH; `handback` hands the unit back
+  to TP-Link (its Wi-Fi, services and recovery, the fences down) and
+  observes until the controller answers again, then takes over again,
+  after a reboot too. Never while the controller answers, is present or an
+  impostor answers for its address. `"controller_loss": false` keeps the
+  takeover. After `rescue_after_s` (600 s) of silence the agent asks for
+  the rescue SSH on `rescue_port` (2022; `rescue_open` `always` keeps it
+  open).
+- **Rescue SSH (Deco).** A key-only SSH on `rescue_port` (2022), the
+  owner's keys from `/tp_data/udeco/rescue_authorized_keys` (`deploy/deco-ap.sh
+  --rescue-keys FILE`); no password or keyboard-interactive login at all,
+  and no listener without a key. Open while no inform has been answered
+  for `rescue_after_s` (600 s, from boot when none was), while
+  `/tmp/udeco/rescue-open` exists (a short press of the reset button; at
+  most 30 min), while TP-Link's boot or the agent's worker is stuck, or
+  with `rescue_open` `always`; it closes 10 min after the
+  last reason went, and an open session stays. In takeover the inbound
+  fence follows (br-lan only, IPv6 from link-local addresses only). With
+  no agent running, the watchdog starts `udeco-ap -rescue-sshd`, the same
+  server alone. `ssh -p 2022 root@<unit>` (or `root@fe80::…%<if>`).
+- **Updates from GitHub releases (Deco).** With `update_channel`
+  `stable` (the default) the agent checks `update_repo`'s latest release
+  (`dtechterminal/udeco`) every `update_check_s` (21600 s, with jitter),
+  anonymously, through GitHub's API, with tcp/443 opened in the egress
+  firewall only to GitHub's addresses and only for the check. A newer
+  release is taken only when its manifest verifies against the release key
+  built into the agent (the placeholder key refuses everything), never as
+  a downgrade, and only while the unit is adopted, the controller answered
+  under the device key in the last 10 min, the boot is complete and no
+  rescue SSH session is open. On stock firmware the new agent is staged
+  next to the old one and swapped in by the launcher, which rolls back to
+  the previous agent when the new one has no answer from the controller
+  within 10 min or keeps crashing. On udeco firmware a release whose
+  manifest verifies is reported ("update ... available: flash via CFE
+  recovery"), and its image is not downloaded, until the on-unit A/B
+  switch is proven. `update_flash` `off` reports
+  without installing; `update_channel` `off` checks nothing. The
+  controller's upgrade button installs only a signed udeco bundle; on udeco
+  firmware Ubiquiti's image is refused without being downloaded.
 - **Ethernet PHYs (Deco).** TP-Link's smartipd, which stays as the unit's
   DHCP client, powers an Ethernet port off when its DHCP check fails (a
   gateway outage). Once no `ethctl` runs, a port it powered down that still
@@ -218,8 +261,9 @@ You need root SSH on each unit; how to get it is out of scope here.
    `false` keeps them up), `login_lock` (with takeover and apply: root
    logins closed while UniFi's Device SSH is off and the controller
    answers; `login_lock_failopen_s`, 600, opens them after that much
-   silence), `controller_loss` (with takeover, Deco: the hand-back after
-   `controller_loss_s`, 900 s by default, of controller silence),
+   silence), `controller_loss` (with takeover, Deco: the action after
+   `controller_loss_s`, 900 s by default, of controller silence with the
+   controller absent: `controller_loss_action`, `rescue` or `handback`),
    `sta_snoop` (connection-timing events),
    `assoc_garp` (gratuitous ARP for a client once authorized), and `twt`
    (802.11ax Target Wake Time on both radios, as a real U6 Pro runs it;
@@ -256,9 +300,11 @@ You need root SSH on each unit; how to get it is out of scope here.
    again ([login-lock](docs/deco/features/login-lock.md)).
 
 3. **Supervise.** One line in the unit's `/data/persist_shell.sh`, which
-   cron runs every minute, runs the launcher. The file is yours, so the
-   deploy only prints the exact line to add; it ends in a marker the script
-   finds it by at the next deploy. To have the script write it:
+   cron runs every minute, runs the launcher. The file is yours: a line
+   there that already runs the launcher, in any older form, is rewritten to
+   the exact line (every other line kept byte for byte), and with none the
+   deploy only prints the line to add; it ends in a marker the script finds
+   it by at the next deploy. To have the script add it:
 
    ```sh
    deploy/deco-ap.sh --edit-persist <unit-ip>
@@ -267,7 +313,9 @@ You need root SSH on each unit; how to get it is out of scope here.
 4. **Adopt** the unit in UniFi. It appears as a U6-Lite.
 
 The launcher `/tp_data/udeco/start.sh` is written by `deploy/deco-ap.sh` on
-every deploy. It sends the agent's log to `/tmp/udeco-bin/agent.log` (RAM,
+every deploy. It returns to its caller at once (it runs inside TP-Link's
+boot), installs the reset wrapper, starts the rescue watchdog
+`/tp_data/udeco/rescue.sh` and sends the agent's log to `/tmp/udeco-bin/agent.log` (RAM,
 capped at 2 MB); `/tp_data/udeco/events.log` keeps the important events
 across reboots.
 
@@ -296,6 +344,29 @@ deploy of the same commit installs. The JioFiber's two optional kernel
 modules are built too (`tools/econet-kernel/build-modules.sh`, in Docker,
 reproducible) and released as `mt7603roam-jio-jcow414.ko.gz` (the 2.4 GHz
 driver) and `udeco_rl-jio-jcow414.ko.gz` (speed limits).
+
+**Firmware releases.** The Deco X20 also gets a udeco firmware image. It is
+built from TP-Link's stock image, which is downloaded at build time and
+pinned by its SHA-256. A release publishes:
+
+- `udeco-fw-deco-x20-<tag>.bin`, flashable through CFE;
+- `udeco-ap-deco-x20-armv7.gz`, the agent for a unit kept on stock firmware;
+- a signed manifest for each (`.manifest.json`, `.manifest.json.sig`).
+
+The image files go to the repository named by `FIRMWARE_RELEASE_REPO`
+(by default this one); the agent's files always stay in this one. Only a
+tag is signed, and every image bakes in the owner's rescue keys from
+`firmware/deco-x20/rescue_authorized_keys.pub` (a tag fails without one).
+The release key, the CI secrets and why a private release repository is
+better (the image holds TP-Link's proprietary code) are in
+[packaging/deco](packaging/deco/README.md#firmware-releases).
+
+In the image, the agent is the build-tag `udecofw` build: it behaves as a
+UniFi AP's own software, with no TP-Link stack to hand back to. The design,
+what is built, and what stays gated until a bench unit proves it (the
+on-unit flash write, `abSlotSwitchVerified`) are in the
+[firmware design](docs/deco/firmware-design.md). No image has been flashed
+to a unit yet.
 
 ## Second platform: JioFiber JCOW414
 
@@ -479,13 +550,18 @@ EN7528, MT7603 + MT7663) as a plain AP, adopted as a UAP-AC-Lite (`U7LT`).
 | `internal/rf`, `internal/unit` | facts every package shares, each written once: band names, channel and frequency arithmetic, bridge names, the agent's directories on a unit |
 | `internal/atomicfile` | the one write-a-temporary-file-and-rename used for the state files |
 | `internal/repotest` | test helpers that hold the shell scripts and the docs to the Go code |
-| `deploy/` | `deco-ap.sh` (Deco deploy; it writes the unit's launcher), `jio-ap.sh` (JioFiber deploy), `jio-start.sh` (JioFiber supervisor with the gateway guard), `unraid.sh` (the off-device `udeco` on an Unraid host), `lib.sh` (what those scripts share), `udeco.example.json` (example config for `udeco`) |
-| `.github/workflows/build.yml` | CI: tests, then one agent build per device (a new device needs its deploy script and a matrix entry); a `v*` tag publishes a release |
+| `deploy/` | `deco-ap.sh` (Deco deploy; it writes the unit's launcher), `rescue.sh` (the Deco's rescue watchdog, shipped by `deco-ap.sh`), `jio-ap.sh` (JioFiber deploy), `jio-start.sh` (JioFiber supervisor with the gateway guard), `unraid.sh` (the off-device `udeco` on an Unraid host), `lib.sh` (what those scripts share), `udeco.example.json` (example config for `udeco`) |
+| `.github/workflows/build.yml` | CI: tests, then one agent build per device (a new device needs its deploy script and a matrix entry) and the Deco X20 firmware bundle; a `v*` tag publishes a release |
 | `CHANGELOG.md`, `.github/release-notes.sh` | release notes, one section per tag; the script prints a tag's section for its release |
+| `internal/fwbundle`, `cmd/udeco-fwsign` | the signed release bundle (firmware image or agent, manifest, ed25519 signature): its format and checks, and the tool that makes, signs and verifies it |
+| `tools/deco-fw` | the Deco X20 firmware build, and `genkey.sh` (the release signing key) |
+| `firmware/deco-x20` | the firmware image's inputs: the rootfs overlay, the strip list, the stock image's pin (`stock.lock`), the release public key and the owner's rescue keys (`rescue_authorized_keys.pub`) |
+| `internal/fwupdate` | the updater: GitHub release checks, the signed download, the stock agent swap and the gated A/B writer |
+| `internal/discovery`, `internal/dhcpc` | udeco firmware: UniFi L2 discovery and br-lan's lease (`lease.json`), and the agent's own DHCP client |
 | `packaging/deco` | what a persistent install on a Deco consists of |
 | `tools/wifi-inet-monitor` | per-client internet monitor that runs on the gateway |
 | `tools/udeco_rl` | the Garage's speed-limit kernel module (GPL; `build.sh` cross-builds it against the unit's 3.18.21 tree) |
-| `docs/deco/` | [design](docs/deco/agent-design.md), [device capabilities](docs/deco/device-capabilities.md), [interference audit](docs/deco/interference-audit.md), [feature notes](docs/deco/features/) |
+| `docs/deco/` | [design](docs/deco/agent-design.md), [firmware design](docs/deco/firmware-design.md), [device capabilities](docs/deco/device-capabilities.md), [interference audit](docs/deco/interference-audit.md), [feature notes](docs/deco/features/) |
 
 ## Legal
 

@@ -16,9 +16,15 @@ package main
 //   - the Garage's gateway guard writes none either (deploy/jio-start.sh
 //     reads informOKFile).
 //
-// A controller silent for much longer than that (controller_loss_s, 900 s
-// by default, never under controllerWindow) is the one case where a Deco in
-// takeover gives itself back to TP-Link on its own (ctlloss.go).
+// Nor, on the Deco, while the controller is otherwise reachable: the drop
+// after a failed rollback and the crash-loop marker also need the probe to
+// find it absent (ctlid.go: nothing answers ARP for its address, its pinned
+// MAC not in br-lan's FDB); an impostor at its address or the pinned MAC
+// present is no loss. A controller silent for much longer than that
+// (controller_loss_s, 900 s by default, never under controllerWindow) and
+// absent is the one case where a Deco in takeover gives itself back to
+// TP-Link on its own, and only with controller_loss_action handback
+// (ctlloss.go).
 //
 // A force-observe marker holds the agent in observe only until the
 // controller answers: the first answered inform moves it aside
@@ -26,7 +32,6 @@ package main
 // starts it again in takeover (releaseObserve).
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -193,33 +198,4 @@ func recentInform(root, runDir string, up float64) (ok bool, ago float64) {
 		return false, 0
 	}
 	return answeredWithin(up, t, controllerWindow), up - t
-}
-
-// releaseObserve ends a forced observe once the controller answers (loop
-// goroutine, after an answered inform): with takeover configured and the
-// force-observe marker in place, the marker is moved aside and true is
-// returned: the agent exits and its supervisor starts it in takeover (a
-// live switch would have to build every takeover handle mid-run). A marker
-// that cannot be moved keeps the agent observing (an exit would only bring
-// it back to observe: a restart loop).
-func (a *agent) releaseObserve() bool {
-	if !a.cfg.Takeover || a.takeover.Load() || a.o.holdObserve {
-		return false
-	}
-	m := a.dev(filepath.Join(a.o.base, observeMarker))
-	why := readMarker(m)
-	if why == "" {
-		return false
-	}
-	aside := fmt.Sprintf("%s.cleared-%d", m, a.o.now().Unix())
-	if err := os.Rename(m, aside); err != nil {
-		if !a.releaseFailed {
-			a.logf("the controller answers, but moving %s aside failed: %v (observe mode stays)", m, err)
-			a.releaseFailed = true
-		}
-		return false
-	}
-	a.event(fmt.Sprintf("the controller answers: %s (%s) moved to %s; exiting so the agent starts again in takeover mode",
-		filepath.Join(a.o.base, observeMarker), why, filepath.Base(aside)))
-	return true
 }

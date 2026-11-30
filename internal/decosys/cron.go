@@ -94,6 +94,24 @@ func isPersistJob(line string) bool {
 	return len(cmd) == 1 || len(cmd) == 2 && cmd[1] == persistScript
 }
 
+// dataDirs hold the stock deployment's code: persist_shell.sh and
+// /data/dropbear in /data, the agent and its launcher in /tp_data.
+var dataDirs = []string{"/data/", "/tp_data/"}
+
+// underData reports whether p is under one of dataDirs.
+func underData(p string) bool {
+	return slices.ContainsFunc(dataDirs, func(d string) bool { return strings.HasPrefix(p, d) })
+}
+
+// isDataCron reports whether a crontab line runs anything from /data or
+// /tp_data: a field of its command starts there. It is the rule of
+// udeco-defaults' no_data_hooks (firmware/deco-x20/overlay), which drops
+// the same lines at boot; on udeco firmware (stockBootHook false) none of
+// them belongs in the crontab.
+func isDataCron(line string) bool {
+	return slices.ContainsFunc(cronCommand(line), underData)
+}
+
 // everyMinute reports whether a line's schedule is "* * * * *".
 func everyMinute(line string) bool {
 	f := strings.Fields(line)
@@ -105,6 +123,12 @@ func everyMinute(line string) bool {
 // only persist_shell.sh (the first every-minute one, else the first), and
 // persistLine appended when no line mentions persist_shell.sh at all. Every
 // other line, the user's own and comments included, stays as it is.
+//
+// On udeco firmware (stockBootHook false) there is no persist line: no line
+// is kept as one and none is added, and every job that runs from /data or
+// /tp_data (isDataCron) goes. Those are the stock deployment's, not
+// TP-Link's: they are not in drop, so the backup never holds them and
+// Restore never writes them back.
 func tidyCron(b []byte) (keep, drop, why []string) {
 	text := strings.TrimRight(string(b), "\n")
 	var lines []string
@@ -113,15 +137,19 @@ func tidyCron(b []byte) (keep, drop, why []string) {
 	}
 	persist := -1
 	for i, l := range lines {
-		if isPersistJob(l) && (persist < 0 || everyMinute(l) && !everyMinute(lines[persist])) {
+		if stockBootHook && isPersistJob(l) && (persist < 0 || everyMinute(l) && !everyMinute(lines[persist])) {
 			persist = i
 		}
 	}
 	seen := map[string]bool{}
 	dups, extra := 0, 0
 	mentions := false
+	var stale []string
 	for i, l := range lines {
 		switch {
+		case !stockBootHook && isDataCron(l):
+			stale = append(stale, filepath.Base(cronProgram(cronCommand(l))))
+			continue
 		case isTPLinkCron(l):
 			drop = append(drop, l)
 			continue
@@ -145,13 +173,16 @@ func tidyCron(b []byte) (keep, drop, why []string) {
 		}
 		why = append(why, "remove TP-Link jobs: "+strings.Join(jobs, ", "))
 	}
+	if len(stale) > 0 {
+		why = append(why, "remove the stock deployment's jobs (/data, /tp_data): "+strings.Join(stale, ", "))
+	}
 	if dups > 0 {
 		why = append(why, fmt.Sprintf("collapse %d duplicate line(s)", dups))
 	}
 	if extra > 0 {
 		why = append(why, fmt.Sprintf("drop %d extra persist_shell.sh line(s)", extra))
 	}
-	if !mentions {
+	if stockBootHook && !mentions {
 		keep = append(keep, persistLine)
 		why = append(why, "add the persist_shell.sh supervision line")
 	}
@@ -159,7 +190,8 @@ func tidyCron(b []byte) (keep, drop, why []string) {
 }
 
 // cronStep returns a step that brings root's crontab to the invariant, or
-// nil when it already holds. A missing crontab gets the persist line.
+// nil when it already holds. A missing crontab gets the persist line (stock
+// firmware only: on udeco firmware it stays missing).
 func (m *Manager) cronStep() (*Step, error) {
 	b, err := os.ReadFile(filepath.Join(m.o.Root, crontabPath))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -250,7 +282,8 @@ func sameStat(a, b os.FileInfo) bool {
 }
 
 // restoreCron puts the backed-up TP-Link jobs back, keeping whatever the
-// crontab holds now.
+// crontab holds now. On udeco firmware a backed-up line that runs from
+// /data or /tp_data is never written back (tidyCron puts none there).
 func (m *Manager) restoreCron() error {
 	backup, err := m.readLines(cronBackup)
 	if err != nil || len(backup) == 0 {
@@ -262,7 +295,7 @@ func (m *Manager) restoreCron() error {
 	}
 	var add []string
 	for _, l := range backup {
-		if !slices.Contains(cur, l) {
+		if !slices.Contains(cur, l) && (stockBootHook || !isDataCron(l)) {
 			add = append(add, l)
 		}
 	}

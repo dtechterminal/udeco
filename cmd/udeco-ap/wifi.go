@@ -36,7 +36,6 @@ import (
 	"maps"
 	"net"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -90,6 +89,8 @@ type workerState struct {
 
 	dfsReset   *translate.DailyTime // the controller's dfs-reset cron time (dfs.go); nil = none
 	dfsResetAt time.Time            // the last dfs-reset check
+
+	ctl ctlWorker // the controller pin, probe and rescue request (ctlid.go)
 }
 
 // rebuildWarning starts the decosys Report warning for a TP-Link Wi-Fi
@@ -146,6 +147,9 @@ func (a *agent) workerLoop(ctx context.Context) {
 	sched := time.NewTicker(a.t.scheduleEvery)
 	defer sched.Stop()
 	a.worker.since = time.Now()
+	// the worker writes the rescue's heartbeat from here on (runJob)
+	a.workerOn.Store(true)
+	defer a.workerOn.Store(false)
 	if ctx.Err() == nil {
 		a.runJob(ctx, job{"enforce", a.tick})
 	}
@@ -194,6 +198,7 @@ func (a *agent) runJob(ctx context.Context, j job) {
 	}
 	jctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.t.jobTimeout)
 	defer cancel()
+	a.heartbeat() // a worker stuck in a job stops it (ctlid.go)
 	if aliveJob(j.what) {
 		a.markAlive("running", true, j.what)
 		defer a.markAlive("running", true, "")
@@ -241,6 +246,7 @@ func (a *agent) startupJobs() {
 // flush inside bcmwifi) and the health check.
 func (a *agent) tick(ctx context.Context) {
 	w := &a.worker
+	a.ctlPinTick(ctx) // the controller's MAC: neighbour entry, console MAC (ctlid.go)
 	if err := a.sys.Ingress(ctx, true); err != nil {
 		a.logf("decosys: inbound fence: %v", err)
 	}
@@ -284,7 +290,10 @@ func (a *agent) tick(ctx context.Context) {
 		a.syncUsers(w.users, false)
 	}
 	defer a.selfCheck()
-	a.controllerLEDTick(ctx) // the controller's reach on the LED (ctlloss.go)
+	a.controllerLEDTick(ctx)       // the controller's reach on the LED (ctlloss.go)
+	a.rescueTick()                 // the rescue SSH after rescue_after_s of silence (ctlid.go)
+	a.ctlWatch(ctx)                // the impostor watch while the controller answers (ctlid.go)
+	a.ctlStale(ctx, &a.worker.ctl) // a stale pin suspended, whatever controller_loss says (ctlid.go)
 	if hold != "" {
 		return // neither apply nor repair nor health rollback while TP-Link rebuilds or flashes
 	}
@@ -504,17 +513,18 @@ func (a *agent) wifiFailed(ctx context.Context, op string, err error) {
 	w.applied = nil
 	// bcmwifi.ErrDesiredFailed never gets here: provision handles it
 	// before (nothing changed, so it is no hand-back).
-	if errors.Is(err, bcmwifi.ErrNoBaseline) || !a.wifiOwned() {
-		// never while the controller answers (reach.go): no last-good
-		// came up, so the radios run the vendor's Wi-Fi for now, but the
-		// agent keeps the takeover and applies the next provision (the
-		// failed system_cfg is not acknowledged: the controller sends it
-		// again)
-		if a.controllerAnswered() {
-			a.event(fmt.Sprintf("wifi: %s failed (%v) and no last-good came up: the controller answers, so the agent keeps the takeover (no hand-back, no observe mode) and applies the next provision", op, err))
+	if errors.Is(err, bcmwifi.ErrNoBaseline) || errors.Is(err, bcmwifi.ErrNoHandBack) || !a.wifiOwned() {
+		// never while the controller can be reached (reach.go, ctlid.go:
+		// answering, present, an impostor at its address, or a probe that
+		// could not run): no last-good came up, so the radios run the
+		// vendor's Wi-Fi for now, but the agent keeps the takeover and
+		// applies the next provision (the failed system_cfg is not
+		// acknowledged: the controller sends it again)
+		if st, _ := a.controllerReach(ctx); st != ctlAbsent {
+			a.event(fmt.Sprintf("wifi: %s failed (%v) and no last-good came up: the controller is %s, so the agent keeps the takeover (no hand-back, no observe mode) and applies the next provision", op, err, st))
 			return
 		}
-		a.dropToObserve(ctx, fmt.Sprintf("%s: %v (no inform answered for %s)", op, err, a.reachWindow()))
+		a.dropToObserve(ctx, fmt.Sprintf("%s: %v (no inform answered for %s, the controller absent)", op, err, a.reachWindow()))
 		return
 	}
 	a.logf("wifi: %s failed and Wi-Fi was rolled back to last-good (the agent still owns it): %v", op, err)
@@ -550,42 +560,6 @@ func (a *agent) followRestarts() {
 	}
 	if c, ok := a.o.col.(interface{ FollowRestarts(mtkwifi.RestartGate) }); ok {
 		c.FollowRestarts(g)
-	}
-}
-
-// dropToObserve gives the unit back to TP-Link and stops changing it. The
-// marker next to the config (/tp_data, persistent) keeps a restarted agent
-// in observe mode, across reboots too, until it is removed (boot.go).
-func (a *agent) dropToObserve(ctx context.Context, why string) {
-	m := filepath.Join(a.o.base, observeMarker)
-	a.event(fmt.Sprintf("!!!!! Wi-Fi is back with TP-Link (%s): restoring TP-Link's services and dropping to OBSERVE mode until %s is removed !!!!!", why, m))
-	a.takeover.Store(false)
-	a.ctlShown.Store(false) // the hand-back puts the LED's conn state back (bcmwifi)
-	a.portsRestore(ctx)     // the LAN ports back on the untagged LAN (ports.go)
-	a.siteApply()           // site SSH logins end with the takeover (sitessh.go)
-	a.worker.applied, a.worker.pending, a.worker.full = nil, nil, nil
-	a.ftDrop() // no more FT-SAE key holders to announce (ftsae.go)
-	a.policy.Store(nil)
-	a.radsecStop()             // TP-Link's hostapd does not use the RadSec proxy (radsec.go)
-	a.lockRelease("hand-back") // root logins open again (loginlock.go; Restore removes it too)
-	// Restore also puts TP-Link's reset-button handler and QoS back and
-	// removes the inbound fence: the unit is TP-Link's again.
-	if err := a.sys.Restore(ctx); err != nil {
-		a.logf("decosys: restore: %v (reboot the unit for a clean stock state)", err)
-	}
-	// jio-mtk: the vendor daemons that set the front LED stay stopped, and
-	// observe mode runs no LED job, so a Locate blink would never end: the
-	// LED goes back to the controller's last led_enabled (led.go)
-	if a.cfg.jio() {
-		a.led(ctx, bcmwifi.LEDLocateOff)
-	}
-	// the hand-back turned the flow cache on; this retries a failure
-	a.restoreFlowCache(ctx, a.wifi)
-	// Restore put the loop guard's ports back (and removed the record):
-	// the loop goroutine forgets them at its next reading
-	a.loopReload.Store(true)
-	if err := writeMarker(a.dev(m), why, a.o.now()); err != nil {
-		a.logf("writing %s: %v (a restarted agent would take over again)", m, err)
 	}
 }
 

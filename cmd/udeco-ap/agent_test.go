@@ -596,6 +596,7 @@ func radioRow(t *testing.T, m map[string]any, band string) map[string]any {
 // the unit (no decosys/bcmwifi handle is even built), and the passphrase
 // never reaches the log.
 func TestObserveMode(t *testing.T) {
+	stockOnly(t) // observe, hand-back or stock defaults: not in udeco firmware builds
 	h := newHarness(t, nil)
 	h.ctl.queue(adoptReply, provisionReply(testCfg),
 		`{"_type":"cmd","cmd":"set-locate"}`,
@@ -702,6 +703,9 @@ func TestTakeoverOrdering(t *testing.T) {
 	}
 	if h.wopts.Uplink != "eth1" || h.wopts.DryRun || h.wopts.RunDir != "/tmp/udeco" || h.wopts.StateDir != "/tp_data/udeco/state" {
 		t.Errorf("bcmwifi options %+v", h.wopts)
+	}
+	if h.wopts.NoHandBack != firmwareBuild { // udeco firmware: bcmwifi never hands back (I3)
+		t.Errorf("bcmwifi NoHandBack %v, want %v", h.wopts.NoHandBack, firmwareBuild)
 	}
 	if h.wopts.Caps == nil {
 		t.Error("bcmwifi has no hardware caps for channel validation")
@@ -814,6 +818,7 @@ func TestApplyErrorStillOwned(t *testing.T) {
 // TP-Link's services and drops to observe mode (the hand-back is left for
 // a controller that is gone).
 func TestRollbackNoBaseline(t *testing.T) {
+	stockOnly(t) // observe, hand-back or stock defaults: not in udeco firmware builds
 	h := newHarness(t, func(c *Config, o *options) {
 		c.Takeover, c.Apply = true, true
 		// the rollback's own hand-back, not the one after a sustained
@@ -821,6 +826,7 @@ func TestRollbackNoBaseline(t *testing.T) {
 		c.ControllerLoss = new(bool)
 		o.t.enforceEvery = 10 * time.Millisecond
 	})
+	withARP(h, arpingOut(harnessC)) // nothing answers for its address: absent (ctlid.go)
 	h.ctl.queue(adoptReply, provisionReply(testCfg))
 	h.start()
 	eventually(t, "apply", func() bool { return h.rec.index("apply") >= 0 })
@@ -968,6 +974,7 @@ func TestNoInformBeforeFirstReading(t *testing.T) {
 // A forced observe (crash loop, earlier hand-back) never builds the
 // takeover handles even with takeover configured.
 func TestForcedObserve(t *testing.T) {
+	stockOnly(t) // observe, hand-back or stock defaults: not in udeco firmware builds
 	h := newHarness(t, func(c *Config, o *options) {
 		c.Takeover, c.Apply, c.Egress = true, true, true
 		o.forceObserve = "crash loop"
@@ -985,6 +992,7 @@ func TestForcedObserve(t *testing.T) {
 }
 
 // SSH adoption on sshd_port is refused from anywhere but console_ip.
+// On udeco firmware the host the unadopted unit informs is admitted too.
 func TestSSHAdoptOnlyFromConsole(t *testing.T) {
 	h := newHarness(t, func(c *Config, o *options) { c.ConsoleIP = "192.0.2.10" })
 	h.start()
@@ -998,6 +1006,15 @@ func TestSSHAdoptOnlyFromConsole(t *testing.T) {
 	n, _ := c.Read(b)
 	c.Close()
 	h.stop()
+	if firmwareBuild {
+		// udeco firmware: the peer is the host the unadopted unit informs
+		// (the test controller on loopback), which may SSH-adopt it
+		// (adoptFrom; TestFirmwareAdoptFrom refuses every other host)
+		if n == 0 {
+			t.Error("the inform host got no SSH banner on udeco firmware")
+		}
+		return
+	}
 	if n != 0 {
 		t.Errorf("a non-console peer got an SSH banner: %q", b[:n])
 	}

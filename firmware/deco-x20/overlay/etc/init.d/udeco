@@ -1,0 +1,38 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# udeco firmware: the agent, /usr/sbin/udeco-ap, as a procd service
+# (docs/deco/firmware-design.md section 2 and 7, invariant I1). start only
+# hands the instance to procd and returns: the rc.d chain never waits for
+# the agent, and procd restarts it whenever it exits (respawn 3600 5 0:
+# every 5 s, without a limit). START 90 is after wan (S84), which powers
+# the Ethernet PHYs up and puts the ports in br-lan, and after the
+# firewall (S45), which would flush the agent's chains; before done (S95).
+# The boot watchdog, /etc/init.d/udeco-rescue, does not depend on it.
+#
+# Config: /tp_data/udeco/udeco-ap.json (the agent's default) when it is
+# there, else the image's /etc/udeco/udeco-ap.json when the build put one
+# in (tools/deco-fw/build.sh --config); with neither (a freshly flashed
+# unit), the firmware agent's defaults. The state is in /tp_data/udeco
+# whichever config it reads (cmd/udeco-ap stateBase). The boot watchdog
+# picks the same file the same way (deploy/rescue.sh conf, CONF and
+# IMAGE_CONF here: tools/deco-fw/test_overlay.py holds them together).
+
+START=90
+STOP=10
+USE_PROCD=1
+
+PROG=/usr/sbin/udeco-ap
+CONF=/tp_data/udeco/udeco-ap.json
+IMAGE_CONF=/etc/udeco/udeco-ap.json
+
+start_service() {
+	[ -x "$PROG" ] || return 0
+	procd_open_instance agent
+	procd_set_param command "$PROG"
+	if [ ! -f "$CONF" ] && [ -f "$IMAGE_CONF" ]; then
+		procd_append_param command -config "$IMAGE_CONF"
+	fi
+	procd_set_param respawn 3600 5 0
+	procd_close_instance
+}

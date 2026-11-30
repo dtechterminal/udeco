@@ -53,6 +53,7 @@ func TestGuardDetects(t *testing.T) {
 // R17: while an upgrade is in flight or the boot chain runs, Enforce does
 // not stop tmpsvr or dropbear :20001 (it still stops the rest), and warns.
 func TestEnforceHoldsManagement(t *testing.T) {
+	stockLists(t) // the TP-Link stop lists (services_stock.go)
 	for _, c := range []struct {
 		name  string
 		extra []string

@@ -177,6 +177,7 @@ func TestE2EMediaTekRadioNamesBridges(t *testing.T) {
 // replace, rows of other names. Once the controller forgets it (setdefault)
 // the next informs carry ra0/rai0 and the choice is saved.
 func TestE2EQualcommRadioNamesUntilForget(t *testing.T) {
+	stockOnly(t) // on udeco firmware a setdefault is a factory default (factory_udecofw.go)
 	cfg, _ := mtkCfg(t)
 	e := newE2E(t, cfg, false)
 	st := device.NewState(e.ctl.url())

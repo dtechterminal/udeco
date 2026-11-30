@@ -1,0 +1,12 @@
+# The owner's SSH public keys for the rescue SSH of every udeco firmware
+# image the release pipeline builds (docs/deco/firmware-design.md section
+# 2: the keys baked into the squashfs are the floor a factory reset cannot
+# remove). tools/deco-fw/ci-build.sh passes this file to build.sh
+# --rescue-keys whenever it holds a key line, and a tag build fails while
+# it holds none, as it does without the signing key.
+#
+# One public key per line: ssh-ed25519, ecdsa-sha2-nistp256/384/521 or
+# ssh-rsa, no options. Public keys only: this repository is public.
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIaH0gVun/rt0jLjNApO/gITQzkkAbY3Vy8u64bL5maw owner-deco_x20
+ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBD9KnlSBDdVf8AtGttFQvVtzo04hDF2falp5UiShYE6j48A8tTSCt5pJ85uQJ+eLIAfs7FT5bJGKPcCTWYIsGeU= owner-deco_x20_ecdsa
+ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCc4lBGjEO5ALYJ/OgvlaKQfMBhlCOqjlT5AwWjfhcX+osYV28aMTRb9oe79SET/ItXYnUq6ArBn1yNSz2pZc2TZqkH36WlPFLwrJD64VLr+eeUwTH3EgIElGVH7tKrGeuIroIokNUDEaKAm0jT/aXU2NVSISLCtrUzCOlxTEqOYScvO7Z/I02Fv9sUipbw05ayyRPa0T+BvhJsy8XqWeH0SrDxbx+77urrXJe3NWF7hvrBhAzgguGriV2RafLGlF1FEYuffv1inXyROP7st5HX9F9N4JSeS3JGH0EIE+oF0od8DFuZTMrFVq85WFpw7dJCo4hKEDeqtQmQDwATJYz4wdKHZg/8V2N8R9KiSGmNZrhZkWDQta//VxaYAMdXCZPBchaxshWP3UJvlVhDbffS9Ag3DGDaM9Iw+vh6PReP4ml48shNcEzOT3M6NDvvZeS0gRITIfiS9X1nID7qKnds9N6y4+zWtCLgRuuIKB02Mng8Sn8WTZgKfMKsJtRfO38= owner-id_rsa

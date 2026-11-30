@@ -42,7 +42,7 @@ func unitPaths(t *testing.T) map[string]bool {
 	for _, dir := range []string{unit.DecoDir, unit.JioDir} {
 		// the agent's files in its config's directory
 		add(dir, unit.ConfigFile, unit.Launcher, wifiStateSub, path.Join(wifiStateSub, spectrumFile),
-			eventsFile, aliveFile, bootIDFile, observeMarker)
+			eventsFile, aliveFile, bootIDFile, observeMarker, controllerFile)
 		add(dir, session...)
 	}
 	// what the deploy scripts and launchers put on flash and in RAM
@@ -57,8 +57,14 @@ func unitPaths(t *testing.T) map[string]bool {
 	add(unit.RAMDir, namesUnder(ds, "$RAMDIR")...)
 	add(unit.RAMDir, namesUnder(js, "$RAM")...)
 	add(unit.RAMDir, namesUnder(ss, "$R")...)
+	// and what the Deco's rescue watchdog keeps (deploy/rescue.sh)
+	rs := repotest.Read(t, rescueSh)
+	add(unit.DecoDir, namesUnder(rs, "$D")...)
+	add(unit.RunDir, namesUnder(rs, "$A")...)
+	add(unit.RAMDir, namesUnder(rs, "$R")...)
 	// the agent's run directory (ramfs)
-	add(unit.RunDir, lockName, pidName, startsFile, counterFile, loopFile, informOKFile, observeLoggedFile)
+	add(unit.RunDir, lockName, pidName, startsFile, counterFile, loopFile, informOKFile, observeLoggedFile,
+		heartbeatFile, rescueOpenFile)
 	known[bcmwifi.ConfPath(unit.RunDir, "wlN")] = true
 	known[bcmwifi.DenyPath(unit.RunDir, "wl14")] = true
 	return known

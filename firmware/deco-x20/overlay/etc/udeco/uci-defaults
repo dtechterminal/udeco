@@ -1,0 +1,7 @@
+set sysmode.sysmode=sysmode
+set sysmode.sysmode.mode='AP'
+set network.lan.proto='none'
+delete network.lan.ipaddr
+delete network.lan.netmask
+delete network.lan.gateway
+delete network.lan.dns

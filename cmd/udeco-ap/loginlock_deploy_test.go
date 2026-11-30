@@ -67,9 +67,7 @@ func TestDeployLauncherUnlocks(t *testing.T) {
 	os.WriteFile(script, []byte(launcher(t, root)), 0o755)
 	run := func(running bool) string {
 		os.Remove(log)
-		cmd := exec.Command(sh, script)
-		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "FAKE_RUNNING="+map[bool]string{true: "1", false: "0"}[running])
-		if out, err := cmd.CombinedOutput(); err != nil {
+		if out, err := runLauncher(t, sh, script, root, "PATH="+bin+":"+os.Getenv("PATH"), "FAKE_RUNNING="+map[bool]string{true: "1", false: "0"}[running]); err != nil {
 			t.Logf("launcher: %v %s", err, out)
 		}
 		b, _ := os.ReadFile(log)

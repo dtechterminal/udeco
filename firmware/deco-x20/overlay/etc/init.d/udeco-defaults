@@ -1,0 +1,79 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# udeco firmware: the unit's network defaults, a UniFi AP's (docs/deco/
+# firmware-design.md section 3.1): an access point (sysmode AP) whose
+# br-lan takes its address by DHCP and never holds TP-Link's static
+# 192.168.0.1 (the UCG's address). The lease is the agent's own DHCP
+# client's (cmd/udeco-ap dhcp_udecofw.go), so netifd gets proto none: it
+# brings br-lan up with no address and runs no udhcpc of its own, and the
+# image has no smartipd (strip.txt). TP-Link keeps its settings encrypted in
+# the user-config partition and builds /etc/config (RAM) from it at every
+# boot (S10 boot: loaduci); this re-asserts udeco's values there after
+# that and before network (S25) and sysmode (S30) read them, from
+# /etc/udeco/uci-defaults (uci commands, one per line). Each line is its
+# own uci call: an option that is not there to delete fails that line
+# alone, never the ones after it. Nothing is written to flash: a CFE flash
+# of stock gets TP-Link's settings back as they were (I6). It returns at
+# once whatever uci does (I1).
+#
+# A unit that ran the stock-firmware deployment before this image was
+# flashed still has that deployment's boot hook in user-config: a firewall
+# include for /data/persist_shell.sh, which S45firewall would run and which
+# starts the stock deployment's agent, watchdog and dropbear from /tp_data
+# and /data. Here, in RAM only, every firewall include whose script is
+# under /data or /tp_data is deleted before S45 reads them, and cron lines
+# that run anything there go too: udeco firmware never runs code from
+# /tp_data (I6), and its only shell is the rescue SSH (I5).
+
+START=24
+
+DEFAULTS=${UDECO_DEFAULTS:-/etc/udeco/uci-defaults} # test seams (tools/deco-fw/test_overlay.py)
+CRONTAB=${UDECO_CRONTAB:-/etc/crontabs/root}
+
+# data_include: the first firewall include whose path is under /data or
+# /tp_data ("" none), as uci show names it (@include[N] or its name)
+data_include() {
+	uci -q show firewall 2>/dev/null | sed -n \
+		-e "s#^firewall\.\([^.=]*\)\.path='/data/[^']*'\$#\1#p" \
+		-e "s#^firewall\.\([^.=]*\)\.path='/tp_data/[^']*'\$#\1#p" | head -n 1
+}
+
+# no_data_hooks deletes those includes one at a time (an anonymous
+# section's index moves with each delete, so the list is read again), at
+# most 16, and the cron lines that run anything from /data or /tp_data.
+no_data_hooks() {
+	n=0
+	while [ $n -lt 16 ]; do
+		s=$(data_include)
+		[ -n "$s" ] || break
+		uci -q delete "firewall.$s" >/dev/null 2>&1 || break
+		logger -t udeco-ap "defaults: firewall include firewall.$s (a script in /data or /tp_data) removed for this boot" 2>/dev/null
+		n=$((n + 1))
+	done
+	[ $n -eq 0 ] || uci -q commit firewall >/dev/null 2>&1
+	if [ -f "$CRONTAB" ] && grep -q -e '[[:space:]]/data/' -e '[[:space:]]/tp_data/' "$CRONTAB" 2>/dev/null; then
+		grep -v -e '[[:space:]]/data/' -e '[[:space:]]/tp_data/' "$CRONTAB" >"$CRONTAB.udeco" 2>/dev/null
+		cat "$CRONTAB.udeco" >"$CRONTAB" 2>/dev/null
+		rm -f "$CRONTAB.udeco"
+		logger -t udeco-ap "defaults: cron lines running /data or /tp_data removed" 2>/dev/null
+	fi
+}
+
+boot() {
+	if [ -s "$DEFAULTS" ]; then
+		while IFS= read -r line || [ -n "$line" ]; do
+			case $line in '' | '#'*) continue ;; esac
+			eval "uci -q $line" >/dev/null 2>&1
+		done <"$DEFAULTS"
+		uci -q commit network >/dev/null 2>&1
+		uci -q commit sysmode >/dev/null 2>&1
+		logger -t udeco-ap "defaults: $DEFAULTS applied" 2>/dev/null
+	fi
+	no_data_hooks
+	return 0
+}
+
+start() {
+	return 0
+}

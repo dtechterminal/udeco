@@ -14,7 +14,8 @@ package device
 // and runs nothing. With Site set, the site's device users also get a
 // real shell (sitessh.go); the console's adoption path stays as it is.
 //
-// Who may log in: only AllowFrom (the console's address); and, when Auth is
+// Who may log in: only AllowFrom (the console's address), or a source
+// AllowFn admits (served exactly as the console); and, when Auth is
 // set, only with a password Auth accepts. A pending AP takes any password
 // (the console uses the factory login); the on-device agent sets Auth once
 // adopted, so a set-adopt or set-inform then needs the site's device
@@ -48,8 +49,12 @@ type AdoptRequest struct {
 type SSHAdopt struct {
 	Listen    string   // e.g. 192.168.1.50:2222
 	AllowFrom []string // source IPs allowed to connect (the console)
-	HostKey   string   // path to the PEM host key (created mode 600)
-	Requests  chan AdoptRequest
+	// AllowFn, when set, admits further sources as the console (called
+	// for each connection from an address not in AllowFrom, from the
+	// accept goroutine: it must be safe for concurrent use).
+	AllowFn  func(host string) bool
+	HostKey  string // path to the PEM host key (created mode 600)
+	Requests chan AdoptRequest
 	// Auth, when set, decides each password login (true = accept). nil
 	// accepts any password. It is called from the SSH goroutines: it must
 	// be safe for concurrent use. The password is never logged.
@@ -123,7 +128,7 @@ func (s *SSHAdopt) Start() error {
 				return
 			}
 			host, _, _ := net.SplitHostPort(c.RemoteAddr().String())
-			if !contains(s.AllowFrom, host) {
+			if !contains(s.AllowFrom, host) && (s.AllowFn == nil || !s.AllowFn(host)) {
 				if siteCfg != nil {
 					if ok, reason, detail := s.siteAdmit(host); ok {
 						go s.serveSite(c, siteCfg, host)

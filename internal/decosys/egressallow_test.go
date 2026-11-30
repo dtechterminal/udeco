@@ -26,13 +26,13 @@ func TestEgressAllowTCP(t *testing.T) {
 	if err := m.Egress(context.Background(), true); err != nil {
 		t.Fatal(err)
 	}
-	rules := append(append([]string{}, wantRules4[:5]...), "-A UDECO-OUT -d 203.0.113.7/32 -p tcp --dport 2083 -j RETURN", "-A UDECO-OUT -j DROP")
+	rules := append(append([]string{}, wantRules4[:len(wantRules4)-1]...), "-A UDECO-OUT -d 203.0.113.7/32 -p tcp --dport 2083 -j RETURN", "-A UDECO-OUT -j DROP")
 	want := append([]string{ipt + " -w -S UDECO-OUT", ipt + " -w -F UDECO-OUT"}, prefixed(ipt, rules)...)
 	want = append(want, ipt+" -w -C OUTPUT -j UDECO-OUT")
 	diff(t, r.take(), want)
 
 	// as iptables -S prints it (with the implicit -m tcp): nothing to do
-	printed := append(append([]string{}, wantRules4[:5]...), "-A UDECO-OUT -d 203.0.113.7/32 -p tcp -m tcp --dport 2083 -j RETURN", "-A UDECO-OUT -j DROP")
+	printed := append(append([]string{}, wantRules4[:len(wantRules4)-1]...), "-A UDECO-OUT -d 203.0.113.7/32 -p tcp -m tcp --dport 2083 -j RETURN", "-A UDECO-OUT -j DROP")
 	r.set(ipt+" -w -S UDECO-OUT", "-N UDECO-OUT\n"+strings.Join(printed, "\n")+"\n", nil)
 	if err := m.Egress(context.Background(), true); err != nil {
 		t.Fatal(err)

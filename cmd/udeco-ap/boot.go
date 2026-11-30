@@ -364,18 +364,20 @@ func readResources(root string) (resources, error) {
 	return r, nil
 }
 
-// resourceVerdict applies R4 to a reading.
-func resourceVerdict(r resources, baseRAMfsKB int64) (shed, exit bool, alarm string) {
+// resourceVerdict applies R4 to a reading. kind names the alarm without
+// its live figures: resourceLoop writes an alarm to flash once while its
+// kind holds, not once per reading whose kB changed.
+func resourceVerdict(r resources, baseRAMfsKB int64) (shed, exit bool, alarm, kind string) {
 	shed = r.AvailKB < shedBelowAvailKB
 	switch {
 	case r.RSSKB > exitRSSKB:
-		exit, alarm = true, fmt.Sprintf("agent VmRSS %d kB > %d kB", r.RSSKB, exitRSSKB)
+		exit, kind, alarm = true, "rss", fmt.Sprintf("agent VmRSS %d kB > %d kB", r.RSSKB, exitRSSKB)
 	case r.AvailKB < exitAvailKB:
-		exit, alarm = true, fmt.Sprintf("MemAvailable %d kB < %d kB", r.AvailKB, exitAvailKB)
+		exit, kind, alarm = true, "avail", fmt.Sprintf("MemAvailable %d kB < %d kB", r.AvailKB, exitAvailKB)
 	case baseRAMfsKB > 0 && r.RAMfsKB-baseRAMfsKB > ramfsGrowthKB:
-		alarm = fmt.Sprintf("/tmp + /etc hold %d kB, %d kB more than at start (RAM that cannot be reclaimed)", r.RAMfsKB, r.RAMfsKB-baseRAMfsKB)
+		kind, alarm = "ramfs", fmt.Sprintf("/tmp + /etc hold %d kB, %d kB more than at start (RAM that cannot be reclaimed)", r.RAMfsKB, r.RAMfsKB-baseRAMfsKB)
 	}
-	return shed, exit, alarm
+	return shed, exit, alarm, kind
 }
 
 // errResources ends the agent so persist_shell.sh restarts it with a fresh
@@ -400,16 +402,16 @@ func (a *agent) resourceLoop(ctx context.Context, stop context.CancelCauseFunc) 
 			if base < 0 {
 				base = r.RAMfsKB
 			}
-			shed, exit, alarm := resourceVerdict(r, base)
+			shed, exit, alarm, kind := resourceVerdict(r, base)
 			if shed != lastShed {
 				a.logf("resources: MemAvailable %d kB: %s", r.AvailKB, map[bool]string{true: "shedding scans and band steering", false: "back to normal"}[shed])
 				lastShed = shed
 			}
 			a.shed.Store(shed)
-			if alarm != "" && alarm != lastAlarm {
+			if kind != "" && kind != lastAlarm {
 				a.event("RESOURCE ALARM: " + alarm)
 			}
-			lastAlarm = alarm
+			lastAlarm = kind
 			if exit {
 				stop(errResources)
 				return
@@ -428,12 +430,29 @@ func (a *agent) resourceLoop(ctx context.Context, stop context.CancelCauseFunc) 
 // eventMax bounds the rare-event ring on flash (R13).
 const eventMax = 64 << 10
 
+// eventsLockFile, in the run directory (RAM): the event ring's writers
+// take turns on it (flock). Up to three processes write the ring: the
+// agent, a -rescue-sshd (rescue.go) and deploy/rescue.sh's event.
+const eventsLockFile = "events.lock"
+
+// eventsLockWait: how long add waits for the lock before it writes
+// without it (a writer that holds it for this long is stuck; the line
+// still goes in, by O_APPEND).
+const eventsLockWait = 5 * time.Second
+
 // eventLog is a small file of rare events (gate open, reboot, rollback,
 // hand-back, alarms) on /tp_data: written only when one happens, never per
 // inform, and cut to its newest half past eventMax.
+//
+// Other processes write the same file (deploy/rescue.sh's event, a
+// -rescue-sshd's eventLog), so a line is appended (O_APPEND, then fsync:
+// another writer's line is never lost to a rename), and the rare trim
+// past eventMax rewrites the file under the flock on lock, which
+// deploy/rescue.sh takes too (where its busybox has flock).
 type eventLog struct {
 	mu     sync.Mutex // the worker, the loop and the port monitor add events
 	path   string
+	lock   string // the cross-process lock file ("" none: tests)
 	root   string
 	clock  func() time.Time
 	logf   func(string, ...any)
@@ -454,20 +473,80 @@ func (e *eventLog) add(msg string) {
 		ts = now.UTC().Format(time.RFC3339)
 	}
 	line := fmt.Sprintf("%s up=%.0f %s\n", ts, up, strings.ReplaceAll(msg, "\n", " "))
-	b, _ := os.ReadFile(e.path)
-	b = append(b, line...)
-	if len(b) > eventMax {
-		b = b[len(b)-eventMax/2:]
-		if i := bytes.IndexByte(b, '\n'); i >= 0 {
-			b = b[i+1:]
-		}
-	}
-	os.MkdirAll(filepath.Dir(e.path), 0o700)
-	err := atomicfile.Write(e.path, e.path+".tmp", b, 0o600)
+	defer lockEvents(e.lock)()
+	err := e.write(line)
 	if err != nil && !e.failed {
 		e.logf("event log %s: %v", e.path, err)
 		e.failed = true
 	}
+}
+
+// write appends line to the ring and cuts the ring to its newest half
+// once it is past eventMax (the caller holds the lock).
+func (e *eventLog) write(line string) error {
+	os.MkdirAll(filepath.Dir(e.path), 0o700)
+	f, err := os.OpenFile(e.path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(line)
+	if err == nil {
+		err = f.Sync()
+	}
+	var size int64
+	if fi, serr := f.Stat(); serr == nil {
+		size = fi.Size()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if size == int64(len(line)) {
+		atomicfile.SyncDir(filepath.Dir(e.path)) // a new file: its name too
+	}
+	if size <= eventMax {
+		return nil
+	}
+	b, err := os.ReadFile(e.path)
+	if err != nil {
+		return err
+	}
+	if len(b) <= eventMax {
+		return nil
+	}
+	b = b[len(b)-eventMax/2:]
+	if i := bytes.IndexByte(b, '\n'); i >= 0 {
+		b = b[i+1:]
+	}
+	return atomicfile.Write(e.path, e.path+".tmp", b, 0o600)
+}
+
+// lockEvents takes the event ring's cross-process lock (path "": none)
+// and returns its release. It waits at most eventsLockWait, then goes on
+// without it: an event is never held up for good by another writer.
+func lockEvents(path string) func() {
+	if path == "" {
+		return func() {}
+	}
+	os.MkdirAll(filepath.Dir(path), 0o700)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return func() {}
+	}
+	for deadline := time.Now().Add(eventsLockWait); ; {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
+			f.Close()
+			return func() {}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return func() { f.Close() } // the close releases the flock
 }
 
 // observeLoggedFile, in the run directory (RAM), is the boot id under

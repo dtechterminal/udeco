@@ -198,12 +198,23 @@ type Manager struct {
 	// allowTCP: extra egress destinations ("ip:port", sorted), the agent's
 	// RadSec servers (egressallow.go); guarded by mu
 	allowTCP []string
+	// allowUpdate: the update check's tcp/443 destinations (IPv4,
+	// sorted; egressupdate.go), set only while a check runs; guarded by mu
+	allowUpdate []string
 	// siteSSH: the site's device users may log in on SSHDPort from the
 	// :22 sources (sitessh.go); guarded by mu
 	siteSSH bool
 	// locked: the last LoginLock(true) succeeded (loginlock.go); guarded
 	// by mu
 	locked bool
+	// consoleMAC, macMatch: the console_ip rule's --mac-source and whether
+	// iptables has the mac match (ingress.go); guarded by mu
+	consoleMAC string
+	macMatch   int
+	// rescuePort, rescueOpen: the break-glass SSH port's rules and
+	// whether it is open (SetRescue, ingress.go); guarded by mu
+	rescuePort int
+	rescueOpen bool
 	// termMu guards termAt: when each still-running PID was first sent
 	// SIGTERM by a kill step (killGrace).
 	termMu sync.Mutex

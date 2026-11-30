@@ -9,7 +9,23 @@
 # A tag vX.Y.Z also publishes a GitHub release: every device's build,
 # renamed udeco-ap-<device>-<arch>, with SHA256SUMS and CHANGELOG.md's
 # section for the tag as its notes (.github/release-notes.sh; no section,
-# no release).
+# no release). A tag with a pre-release ("v1.2.0-rc.1") is published as a
+# pre-release, which GitHub's "latest release" skips.
+#
+# The Deco X20 also gets its udeco firmware (the firmware job): the stock
+# TP-Link image, downloaded at build time from a URL pinned by its sha256
+# (the repository variable STOCK_FW_URL overrides the URL, never the pin),
+# with the udeco rootfs, as udeco-fw-deco-x20-<tag>.bin, and the agent for
+# a unit kept on stock firmware as udeco-ap-deco-x20-armv7.gz. Each has a
+# manifest (internal/fwbundle) and, outside pull requests, its ed25519
+# signature by the release key (the secret UDECO_FW_SIGNING_KEY; a tag
+# fails without it, or when firmware/deco-x20/release-signing.pub does not
+# hold its public half). A tag publishes them, with their own SHA256SUMS,
+# to the repository named by the variable FIRMWARE_RELEASE_REPO (default
+# this one; another one needs the secret FIRMWARE_RELEASE_TOKEN, a token
+# that may write its releases). The image holds TP-Link's proprietary
+# kernel and rootfs: packaging/deco/README.md explains why a private
+# release repository is the better target.
 #
 # The JioFiber JCOW414 also gets its two optional kernel modules
 # (tools/econet-kernel/build-modules.sh: the rebuilt MT7603 2.4 GHz driver
@@ -34,6 +50,13 @@ permissions:
   contents: read
 
 jobs:
+  # both builds of the agent: the default one (units on stock firmware) and
+  # the udeco firmware's (-tags udecofw), whose own tests (*_udecofw_test.go
+  # and the firmware halves of the shared ones) the default build skips;
+  # then the image tool's and the overlay's Python tests (tools/deco-fw),
+  # with squashfs-tools so the squashfs round trips run instead of skipping.
+  # Every other job needs this one, so a tag is built, signed and published
+  # only after all of them passed (TestCIRunsEveryTestSuite)
   test:
     runs-on: ubuntu-latest
     steps:
@@ -43,6 +66,13 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test ./...
+      - run: go vet -tags udecofw ./...
+      - run: go test -tags udecofw ./...
+      - name: squashfs-tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q squashfs-tools
+      - run: python3 -I -B -m unittest discover -v -s tools/deco-fw -p 'test_*.py'
 
   build:
     needs: test
@@ -118,9 +148,138 @@ jobs:
           sh tools/deco-rrbshim/build.sh "$RUNNER_TEMP/rrbshim"
           cmp internal/bcmwifi/rrbshim/udeco_rrb.so "$RUNNER_TEMP/rrbshim/udeco_rrb.so"
 
+  # tools/deco-fw/ci-build.sh OUTDIR downloads the stock image (pinned by
+  # its sha256; STOCK_FW_URL only moves where from) and writes the udeco
+  # image into OUTDIR as udeco-fw-deco-x20.bin (or one udeco-fw-*.bin)
+  firmware:
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    name: firmware (deco-x20)
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q squashfs-tools
+          go build -trimpath -o "$RUNNER_TEMP/udeco-fwsign" ./cmd/udeco-fwsign
+      # the stock-firmware agent: the deco-x20 build above, the bytes a
+      # deploy of this commit ships
+      - uses: actions/download-artifact@v4
+        with:
+          name: udeco-ap-deco-x20
+          path: ${{ runner.temp }}/agent
+      # a tag is its own version. Anything else sorts above the last tag
+      # and below every release after it (internal/fwbundle Compare), so a
+      # unit on a dev image is never offered an older release, and never
+      # takes itself for newer than the next one:
+      #   after v0.3.9-rc.3: v0.3.9-rc.3.dev.<run> (below v0.3.9-rc.4,
+      #     which "v0.3.9-rc.3-dev.<run>" was not: "3-dev" ranks above "4");
+      #   after v0.3.9: v0.3.10-0.dev.<run> (below v0.3.10-rc.1 and
+      #     v0.4.0, which "v0.3.9-dev.<run>" was not: it sorted below v0.3.9);
+      #   with no tag yet, as after v0.0.0: v0.0.1-0.dev.<run>, above
+      #     udeco-fwsign's v0.0.0 min_from_version floor.
+      # TestCIDevVersionOrder holds this. The manifests carry the commit's
+      # time, so a rebuild of the commit makes the same bytes.
+      - name: version
+        id: version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            v=$GITHUB_REF_NAME
+          else
+            t=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo v0.0.0)
+            case $t in
+            *-*) v=$t.dev.$GITHUB_RUN_NUMBER ;;
+            *) v=${t%.*}.$((${t##*.} + 1))-0.dev.$GITHUB_RUN_NUMBER ;;
+            esac
+          fi
+          echo "version=$v" >>"$GITHUB_OUTPUT"
+          echo "created=$(TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)" >>"$GITHUB_OUTPUT"
+      - name: build the image
+        env:
+          STOCK_FW_URL: ${{ vars.STOCK_FW_URL }}
+          UDECO_VERSION: ${{ steps.version.outputs.version }}
+          # a release image must carry the owner's rescue keys
+          # (firmware/deco-x20/rescue_authorized_keys.pub): the floor a
+          # factory reset cannot remove
+          UDECO_REQUIRE_RESCUE_KEYS: ${{ github.ref_type == 'tag' && '1' || '' }}
+        # --no-stock-agent: the stock-deployment agent is the build job's
+        # artifact above; ci-build.sh builds the udecofw agent itself
+        run: bash tools/deco-fw/ci-build.sh --no-stock-agent "$RUNNER_TEMP/fw"
+      # udeco-fwsign manifest checks the image as CFE does (size field,
+      # TP-Link MD5, WFI CRC) and that its bootfs is a stock one
+      - name: manifests
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          CREATED: ${{ steps.version.outputs.created }}
+        run: |
+          set -eu
+          fws=$RUNNER_TEMP/udeco-fwsign
+          img=$RUNNER_TEMP/fw/udeco-fw-deco-x20.bin
+          if [ ! -f "$img" ]; then
+            set -- "$RUNNER_TEMP"/fw/udeco-fw-*.bin
+            if [ $# -ne 1 ] || [ ! -f "$1" ]; then
+              echo "::error::ci-build.sh left no single udeco-fw-*.bin in $RUNNER_TEMP/fw"
+              ls -la "$RUNNER_TEMP/fw" || true
+              exit 1
+            fi
+            img=$1
+          fi
+          mkdir -p dist/firmware
+          cp "$img" "dist/firmware/udeco-fw-deco-x20-$VERSION.bin"
+          agent=$RUNNER_TEMP/agent/udeco-ap-linux-armv7
+          if [ -f "$agent.gz" ]; then
+            cp "$agent.gz" dist/firmware/udeco-ap-deco-x20-armv7.gz
+          else
+            gzip -9 -n -c "$agent" >dist/firmware/udeco-ap-deco-x20-armv7.gz
+          fi
+          "$fws" manifest -kind firmware -version "$VERSION" -created "$CREATED" "dist/firmware/udeco-fw-deco-x20-$VERSION.bin"
+          "$fws" manifest -kind agent -version "$VERSION" -created "$CREATED" dist/firmware/udeco-ap-deco-x20-armv7.gz
+          cat dist/firmware/*.manifest.json
+      # only a tag is signed, and it must be, by the key the units trust:
+      # a branch push, a workflow_dispatch of any branch and a pull request
+      # build unsigned bundles, which no unit installs (the manifest has no
+      # channel field, so a signature is what makes a release)
+      - name: sign
+        env:
+          UDECO_FW_SIGNING_KEY: ${{ secrets.UDECO_FW_SIGNING_KEY }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -eu
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "::notice::$GITHUB_EVENT_NAME of $GITHUB_REF_NAME, not a tag: the firmware bundle is not signed"
+            exit 0
+          fi
+          if [ -z "$UDECO_FW_SIGNING_KEY" ]; then
+            echo "::error::the secret UDECO_FW_SIGNING_KEY is not set, and a release must be signed (tools/deco-fw/genkey.sh)"
+            exit 1
+          fi
+          fws=$RUNNER_TEMP/udeco-fwsign
+          for a in "dist/firmware/udeco-fw-deco-x20-$VERSION.bin" dist/firmware/udeco-ap-deco-x20-armv7.gz; do
+            m=${a%.*}.manifest.json
+            "$fws" sign "$m"
+            if ! "$fws" verify -pub firmware/deco-x20/release-signing.pub "$m" "$a"; then
+              echo "::error::$m does not verify with firmware/deco-x20/release-signing.pub: the units would refuse this release"
+              exit 1
+            fi
+          done
+      - name: checksums
+        run: cd dist/firmware && sha256sum * >SHA256SUMS && cat SHA256SUMS
+      # the image holds TP-Link's kernel and rootfs: keep the run's copy short
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-deco-x20
+          path: dist/firmware/
+          retention-days: 7
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, modules, rrbshim]
+    needs: [build, modules, rrbshim, firmware]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -138,12 +297,51 @@ jobs:
         with:
           path: artifacts
           pattern: modules-*
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: firmware-*
       # artifacts/udeco-ap-<device>/udeco-ap-linux-<arch>[.gz] becomes
       # release/udeco-ap-<device>-linux-<arch>[.gz]: one name per device, the
       # bytes unchanged
+      # the firmware bundle (artifacts/firmware-<device>/, names as they
+      # are) joins the release here, or its TP-Link-derived part (the
+      # udeco-fw-* image, its manifest and signature) goes to FW_REPO's
+      # release of the tag with its own SHA256SUMS. The stock-firmware
+      # agent bundle (udeco-ap-<device>-armv7.gz, its manifest and
+      # signature) holds no TP-Link code and always stays in this
+      # repository's release: the units on stock firmware poll it there,
+      # anonymously. Checked before anything is published
       - name: assets
+        env:
+          FW_REPO: ${{ vars.FIRMWARE_RELEASE_REPO || github.repository }}
+          FW_TOKEN: ${{ secrets.FIRMWARE_RELEASE_TOKEN }}
+          TAG: ${{ github.ref_name }}
         run: |
-          mkdir release
+          set -eu
+          mkdir release firmware
+          for dir in artifacts/firmware-*/; do
+            for f in "$dir"*; do
+              [ "${f##*/}" = SHA256SUMS ] || cp "$f" firmware/
+            done
+          done
+          for f in "udeco-fw-deco-x20-$TAG.bin" udeco-ap-deco-x20-armv7.gz; do
+            m=${f%.*}.manifest.json
+            for want in "$f" "$m" "$m.sig"; do
+              [ -f "firmware/$want" ] || { echo "::error::the firmware job made no $want"; exit 1; }
+            done
+          done
+          for f in firmware/udeco-ap-*; do
+            [ -e "$f" ] && mv "$f" release/
+          done
+          if [ "$FW_REPO" = "$GITHUB_REPOSITORY" ]; then
+            mv firmware/* release/
+          elif [ -z "$FW_TOKEN" ]; then
+            echo "::error::FIRMWARE_RELEASE_REPO is $FW_REPO, and the secret FIRMWARE_RELEASE_TOKEN to publish there is not set"
+            exit 1
+          else
+            (cd firmware && sha256sum * >SHA256SUMS && cat SHA256SUMS)
+          fi
           for dir in artifacts/udeco-ap-*/; do
             device=$(basename "$dir"); device=${device#udeco-ap-}
             for f in "$dir"udeco-ap-linux-*; do
@@ -164,4 +362,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" release/* --verify-tag --title "udeco $TAG" --notes-file "$RUNNER_TEMP/notes.md"
+        run: |
+          set -eu
+          pre=
+          case $TAG in *-*) pre=--prerelease ;; esac
+          gh release create "$TAG" release/* --verify-tag $pre --title "udeco $TAG" --notes-file "$RUNNER_TEMP/notes.md"
+      # another repository has no such tag: its release makes one on its
+      # default branch, so the repository needs one commit
+      - name: publish firmware
+        if: vars.FIRMWARE_RELEASE_REPO != '' && vars.FIRMWARE_RELEASE_REPO != github.repository
+        env:
+          GH_TOKEN: ${{ secrets.FIRMWARE_RELEASE_TOKEN }}
+          FW_REPO: ${{ vars.FIRMWARE_RELEASE_REPO }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          pre=
+          case $TAG in *-*) pre=--prerelease ;; esac
+          if ! gh release view "$TAG" --repo "$FW_REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$FW_REPO" $pre --title "udeco $TAG" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+          gh release upload "$TAG" firmware/* --repo "$FW_REPO" --clobber

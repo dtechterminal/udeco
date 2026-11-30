@@ -98,6 +98,13 @@ type Options struct {
 	// DryRun makes Apply, Rollback, Kick, SetBlocked and LED log the steps
 	// they would run and change nothing. Plan and Verify only read.
 	DryRun bool
+	// NoHandBack never gives Wi-Fi back to TP-Link (udeco firmware: there
+	// is no TP-Link stack to hand back to, firmware-design.md I3). A
+	// rollback with no usable last-good, or whose last-good fails too,
+	// leaves the radios as they are and returns ErrNoHandBack instead of
+	// restarting TP-Link's hostapd, and HandBack does nothing but return
+	// it. The next Apply takes the radios again.
+	NoHandBack bool
 	// Logf receives progress lines. Lines never contain secrets.
 	Logf func(format string, args ...any)
 	// VerifyTimeout bounds the post-apply verification (default 30 s).
@@ -250,6 +257,10 @@ var (
 	// BSS and bridge state could not be restored exactly. Reboot the unit
 	// for a full restore.
 	ErrNoBaseline = errors.New("bcmwifi: no TP-Link baseline for this boot; reboot to restore stock Wi-Fi")
+	// ErrNoHandBack means a rollback found no last-good that came up, and
+	// Options.NoHandBack kept it from handing Wi-Fi back to TP-Link: the
+	// radios are left as the failed change left them.
+	ErrNoHandBack = errors.New("bcmwifi: no last-good came up and there is no hand-back (NoHandBack): the radios are left as they are")
 	// ErrDesiredFailed means Apply was given the same Desired that already
 	// failed (and was rolled back) in this process; it changed nothing.
 	// Applying it again would only take Wi-Fi down and up once more. A

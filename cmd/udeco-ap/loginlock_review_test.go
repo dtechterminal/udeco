@@ -270,9 +270,7 @@ func TestDeployLauncherUnlocksBeforeEarlyExits(t *testing.T) {
 		}
 		script := filepath.Join(root, "start.sh")
 		os.WriteFile(script, []byte(launcher(t, root)), 0o755)
-		cmd := exec.Command(sh, script)
-		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
-		cmd.CombinedOutput()
+		runLauncher(t, sh, script, root, "PATH="+bin+":"+os.Getenv("PATH"))
 		if got, _ := os.ReadFile(log); string(got) != unlock {
 			t.Errorf("%s: calls:\n%s\nwant:\n%s", c, got, unlock)
 		}

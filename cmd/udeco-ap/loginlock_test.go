@@ -322,6 +322,7 @@ func TestLoginLockFollowsDeviceSSH(t *testing.T) {
 // The hand-back to TP-Link opens the lock (before Restore) and nothing
 // locks it again in observe mode.
 func TestLoginLockHandBack(t *testing.T) {
+	stockOnly(t) // observe, hand-back or stock defaults: not in udeco firmware builds
 	stdLog(t)
 	h := newHarness(t, func(c *Config, o *options) { c.Takeover, c.Apply, o.holdObserve = true, true, true })
 	s := newLockSys(h.sys)

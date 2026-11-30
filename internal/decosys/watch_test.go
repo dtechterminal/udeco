@@ -3,7 +3,6 @@ package decosys
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -30,8 +29,12 @@ func watchUnit(t *testing.T) (*fakeUnit, *fakeRun, *Manager) {
 	t.Helper()
 	u := newUnit(t, "205")
 	u.setProcs(keepProcs(readProcsFixture(t, "205"), "192.168.0.1"))
-	u.write("etc/crontabs/root", "* * * * * sh /data/persist_shell.sh\n")
-	u.write("etc/config/firewall", "config include\n    option type 'script'\n    option path '/data/persist_shell.sh'\n")
+	if stockBootHook {
+		u.write("etc/crontabs/root", "* * * * * sh /data/persist_shell.sh\n")
+		u.write("etc/config/firewall", "config include\n    option type 'script'\n    option path '/data/persist_shell.sh'\n")
+	} else {
+		imageRoot(u)
+	}
 	u.write("tmp/work_mode", `{"work_mode":"RE"}`)
 	for _, b := range []string{ipBin, tcBin, logreadBin} {
 		u.write(b[1:], "")
@@ -41,6 +44,51 @@ func watchUnit(t *testing.T) (*fakeUnit, *fakeRun, *Manager) {
 		LANCIDR: "192.168.0.0/24", UnitIP: "192.168.0.205"})
 	m.triggersClean, m.triggersAt = true, time.Now()
 	return u, r, m
+}
+
+// imageRoot gives a fake unit udeco firmware's boot: the image's init
+// scripts and their rc.d links (imageHooks), no stock hook (udeco-defaults
+// removed it), and an empty crontab.
+func imageRoot(u *fakeUnit) {
+	u.t.Helper()
+	u.write("etc/crontabs/root", "")
+	u.write("etc/config/firewall", "config include\n    option path '/etc/firewall.user'\n")
+	for _, h := range imageHooks {
+		u.write("etc/init.d/"+h.init, "#!/bin/sh /etc/rc.common\n")
+		imageLink(u, h.link, h.init)
+	}
+}
+
+// imageLink makes /etc/rc.d/<link> -> ../init.d/<init>, as build.sh does.
+func imageLink(u *fakeUnit, link, init string) {
+	u.t.Helper()
+	p := filepath.Join(u.root, "etc/rc.d", link)
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	os.Remove(p)
+	if err := os.Symlink("../init.d/"+init, p); err != nil {
+		u.t.Fatal(err)
+	}
+}
+
+// breakHook takes this build's boot hook away: the include no longer runs
+// persist_shell.sh (stock), or the agent's rc.d link goes (udeco firmware).
+func breakHook(u *fakeUnit) {
+	u.t.Helper()
+	if stockBootHook {
+		u.write("etc/config/firewall", "config include\n    option path '/etc/firewall.user'\n")
+		return
+	}
+	u.rm("etc/rc.d/S90udeco")
+}
+
+// fixHook puts it back.
+func fixHook(u *fakeUnit) {
+	u.t.Helper()
+	if stockBootHook {
+		u.write("etc/config/firewall", "config include\n    option path '/data/persist_shell.sh'\n")
+		return
+	}
+	imageLink(u, "S90udeco", "udeco")
 }
 
 func kinds(fs []Finding) []string {
@@ -81,6 +129,157 @@ func TestAddrWatchReaddsLease(t *testing.T) {
 		ipBin + " addr add 192.168.0.205/24 brd + dev br-lan"})
 }
 
+const (
+	envBin    = "/usr/bin/env"
+	udhcpcBin = "/sbin/udhcpc"
+	// udhcpcOnce is the replacement step's one-shot lease
+	udhcpcOnce = envBin + " PATH=/dev/null " + udhcpcBin + " -i br-lan -f -q -n -t 3 -T 2 -s /tmp/udeco/udhcpc-addr.sh -p /tmp/udeco/udhcpc-addr.pid"
+)
+
+// The gateway's address is still deleted when it is the last IPv4 on
+// br-lan (netifd's 192.168.0.1/22 before smartipd has a lease), but a
+// replacement comes first, so the unit never ends with no IPv4: a one-shot
+// DHCP lease (address-only script, no PATH so TP-Link's udhcpc cannot tell
+// smartipd), else 169.254.<b4>.<b5>/16 from br-lan's MAC. Without either
+// the address stays.
+func TestAddrWatchLastAddressReplaced(t *testing.T) {
+	alias := ipLine("192.168.0.1/22")
+	del := ipBin + " addr del 192.168.0.1/22 dev br-lan"
+	for _, c := range []struct {
+		name    string
+		dhcp    bool   // udhcpc and env present
+		lease   bool   // the one-shot lease arrives
+		mac     string // br-lan's MAC ("" none)
+		repl    string // the replacement address
+		want    []string
+		deleted bool
+	}{
+		{name: "dhcp lease", dhcp: true, lease: true, mac: "50:91:e3:12:34:56", repl: "192.168.0.205/24",
+			want:    []string{udhcpcOnce, addrShow, del, addrShow},
+			deleted: true},
+		{name: "no lease: link-local", dhcp: true, mac: "50:91:e3:12:34:56", repl: "169.254.52.86/16",
+			want:    []string{udhcpcOnce, addrShow, ipBin + " addr add 169.254.52.86/16 brd + dev br-lan", del, addrShow},
+			deleted: true},
+		{name: "link-local third byte kept in range", dhcp: true, mac: "50:91:e3:12:00:ff", repl: "169.254.1.255/16",
+			want:    []string{udhcpcOnce, addrShow, ipBin + " addr add 169.254.1.255/16 brd + dev br-lan", del, addrShow},
+			deleted: true},
+		{name: "no udhcpc: link-local", mac: "50:91:e3:12:ff:07", repl: "169.254.254.7/16",
+			want:    []string{ipBin + " addr add 169.254.254.7/16 brd + dev br-lan", del, addrShow},
+			deleted: true},
+		{name: "no replacement: the address stays", dhcp: true,
+			want: []string{udhcpcOnce, addrShow}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			u, r, m := watchUnit(t)
+			m.o.UnitIP = ""
+			if c.dhcp {
+				u.write(envBin[1:], "")
+				u.write(udhcpcBin[1:], "")
+			}
+			if c.mac != "" {
+				u.write("sys/class/net/br-lan/address", c.mac+"\n")
+			}
+			r.on(addrShow, alias, nil) // the plan's reading: one address
+			if c.dhcp {                // after udhcpc
+				if c.lease {
+					r.on(addrShow, alias+ipLine("192.168.0.205/24"), nil)
+				} else {
+					r.on(addrShow, alias, nil)
+				}
+			}
+			// after the delete: the replacement is still there
+			r.on(addrShow, ipLine(c.repl), nil)
+			rep, err := m.Enforce(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, cmd := range r.take() {
+				if !strings.HasPrefix(cmd, tcBin) && !strings.HasPrefix(cmd, logreadBin) {
+					got = append(got, cmd)
+				}
+			}
+			diff(t, got[1:], c.want) // got[0] is the plan's reading
+			var addr []Step
+			for _, s := range rep.Steps {
+				if s.Kind == KindAddr {
+					addr = append(addr, s)
+				}
+			}
+			if len(addr) != 2 || addr[0].Target != "br-lan replacement" || addr[1].Target != "br-lan 192.168.0.1/22" {
+				t.Fatalf("addr steps %v", addr)
+			}
+			if (addr[0].Err == nil) != c.deleted || (addr[1].Err == nil) != c.deleted {
+				t.Errorf("step errors %v / %v, want success %v", addr[0].Err, addr[1].Err, c.deleted)
+			}
+			if c.dhcp {
+				sc := u.read("tmp/udeco/udhcpc-addr.sh")
+				for _, w := range []string{"bound|renew)", ipBin + ` addr add "$ip/${mask:-24}" brd + dev "$interface"`, "exit 0"} {
+					if !strings.Contains(sc, w) {
+						t.Errorf("udhcpc script lacks %q:\n%s", w, sc)
+					}
+				}
+				for _, bad := range []string{"deconfig", "route", "resolv", "udhcpc.user", "ubus"} {
+					if strings.Contains(sc, bad) {
+						t.Errorf("udhcpc script has %q:\n%s", bad, sc)
+					}
+				}
+			}
+		})
+	}
+	// a second address, the unit's lease or not, means no replacement
+	_, r, m := watchUnit(t)
+	m.o.UnitIP = ""
+	r.on(addrShow, ipLine("192.168.0.77/24")+alias, nil)
+	steps, err := m.Plan(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var addr []string
+	for _, s := range steps {
+		if s.Kind == KindAddr {
+			addr = append(addr, s.Target)
+		}
+	}
+	diff(t, addr, []string{"br-lan 192.168.0.1/22"})
+
+	// the replacement taken away with the deleted address is put back
+	u, r, m := watchUnit(t)
+	m.o.UnitIP = ""
+	u.write("sys/class/net/br-lan/address", "50:91:e3:12:34:56\n")
+	r.on(addrShow, alias, nil)
+	r.on(addrShow, "", nil)
+	if _, err := m.Enforce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, cmd := range r.take() {
+		if strings.Contains(cmd, " addr add ") || strings.Contains(cmd, " addr del ") {
+			got = append(got, cmd)
+		}
+	}
+	diff(t, got, []string{ipBin + " addr add 169.254.52.86/16 brd + dev br-lan", del,
+		ipBin + " addr add 169.254.52.86/16 brd + dev br-lan"})
+}
+
+func TestReplLinkLocal(t *testing.T) {
+	for _, c := range []struct{ mac, want string }{
+		{"50:91:e3:12:34:56", "169.254.52.86/16"},
+		{"50:91:E3:12:00:00", "169.254.1.0/16"},
+		{"50:91:e3:12:ff:ff", "169.254.254.255/16"},
+		{"02:66:77:55:55:10", "169.254.85.16/16"},
+	} {
+		if got, ok := replLinkLocal(c.mac + "\n"); !ok || got != c.want {
+			t.Errorf("%s: %q %v, want %q", c.mac, got, ok, c.want)
+		}
+	}
+	for _, bad := range []string{"", "not a mac", "50:91"} {
+		if got, ok := replLinkLocal(bad); ok {
+			t.Errorf("%q: %q", bad, got)
+		}
+	}
+}
+
 // Without the lease on br-lan (or with no UnitIP) only the gateway's own
 // address goes: deleting anything else could cut the unit off.
 func TestAddrWatchLockoutSafe(t *testing.T) {
@@ -105,6 +304,39 @@ func TestAddrWatchLockoutSafe(t *testing.T) {
 	}
 }
 
+// The link-local fallback told as the unit's address (169.254.x.y ahead of
+// a lease that came after it) is no lease and its /16 no LAN: the real
+// lease, outside 169.254.0.0/16, is never deleted for it, nor anything else
+// but the gateway's own address.
+func TestAddrWatchLinkLocalUnitIP(t *testing.T) {
+	for _, lan := range []string{"169.254.0.0/16", "192.168.0.0/24"} {
+		_, r, m := watchUnit(t)
+		m.o.UnitIP, m.o.LANCIDR = "169.254.38.252", lan
+		r.on(addrShow, ipLine("169.254.38.252/16")+ipLine("192.168.0.232/24")+ipLine("10.0.0.5/8"), nil)
+		if _, err := m.Enforce(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		var dels []string
+		for _, c := range r.take() {
+			if strings.Contains(c, " addr del ") || strings.Contains(c, " addr add ") {
+				dels = append(dels, c)
+			}
+		}
+		diff(t, dels, nil)
+	}
+	_, r, m := watchUnit(t)
+	m.o.UnitIP, m.o.LANCIDR = "192.168.0.232", "169.254.0.0/16"
+	r.on(addrShow, ipLine("192.168.0.232/24")+ipLine("192.168.0.77/24"), nil)
+	if _, err := m.Enforce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range r.take() {
+		if strings.Contains(c, " addr del ") {
+			t.Errorf("a link-local LANCIDR deleted %s", c)
+		}
+	}
+}
+
 // Lease-change race and a lease that is really the gateway's alias: an
 // address inside LANCIDR other than the gateway's/controller's is never
 // deleted, one outside it is (while the lease is on br-lan), and a UnitIP
@@ -120,6 +352,11 @@ func TestAddrWatchLeaseRace(t *testing.T) {
 			[]string{ipBin + " addr del 10.0.0.5/8 dev br-lan"}},
 		{"UnitIP is the gateway's", "192.168.0.1", ipLine("192.168.0.1/22") + ipLine("192.168.0.205/24") + ipLine("10.0.0.5/8"),
 			[]string{ipBin + " addr del 192.168.0.1/22 dev br-lan"}},
+	}
+	if dhcpOwnsLAN {
+		// udeco firmware: the address outside the LAN can be the DHCP
+		// client's new lease (TestAddrWatchFirmwareLeaseMove)
+		cases[1].want = nil
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -229,7 +466,7 @@ func TestWatchConditions(t *testing.T) {
 	ps[900] = []string{"/usr/sbin/imsnoop", "-d", "-C", "/tmp/ims.conf"}
 	ps[901] = []string{"/bin/sh", "/sbin/wifi", "disconnsta", "lan"}
 	u.setProcs(ps)
-	u.write("etc/config/firewall", "config include\n    option path '/etc/firewall.user'\n")
+	breakHook(u)
 	u.write("tmp/work_mode", `{"work_mode":"HAP"}`)
 	rep, err := m.Enforce(ctx)
 	if err != nil {
@@ -249,7 +486,7 @@ func TestWatchConditions(t *testing.T) {
 	}
 	// Cleared.
 	u.setProcs(base)
-	u.write("etc/config/firewall", "config include\n    option path '/data/persist_shell.sh'\n")
+	fixHook(u)
 	rep, _ = m.Enforce(ctx)
 	var cleared []string
 	for _, f := range rep.Foreign {
@@ -267,6 +504,7 @@ func TestWatchConditions(t *testing.T) {
 // R10: once taken over, a TP-Link daemon that comes back is stopped again
 // and reported as foreign.
 func TestForeignAfterTakeover(t *testing.T) {
+	stockLists(t) // the TP-Link stop lists (services_stock.go)
 	u, r, m := watchUnit(t)
 	ctx := context.Background()
 	if _, err := m.Enforce(ctx); err != nil {
@@ -349,92 +587,6 @@ func TestQdiscOtherLeftAlone(t *testing.T) {
 	}
 }
 
-// R11: the wrapper replaces TP-Link's reset script at takeover, stays put,
-// is re-installed when the stock script comes back, and Restore undoes it.
-func TestResetButtonInstallAndRestore(t *testing.T) {
-	u, r, m := watchUnit(t)
-	ctx := context.Background()
-	stock := "#!/bin/sh\n[ \"$ACTION\" = pressed ] && lua -e factory\n"
-	u.write("etc/rc.button/reset", stock)
-	if _, err := m.Enforce(ctx); err != nil {
-		t.Fatal(err)
-	}
-	w := u.read("etc/rc.button/reset")
-	if w != resetWrapper(resetBackup) || u.read("etc/udeco/reset.tplink") != stock {
-		t.Fatalf("wrapper not installed / stock not saved:\n%s", w)
-	}
-	if fi, _ := os.Stat(filepath.Join(u.root, "etc/rc.button/reset")); fi.Mode().Perm() != 0o755 {
-		t.Errorf("mode %v", fi.Mode())
-	}
-	if rep, _ := m.Enforce(ctx); len(rep.Steps) != 0 {
-		t.Errorf("re-installed an installed wrapper: %v", rep.Steps)
-	}
-	u.write("etc/rc.button/reset", stock) // something restored the stock file
-	rep, _ := m.Enforce(ctx)
-	if len(rep.Steps) != 1 || rep.Steps[0].Kind != KindButton || m.Counts()[KindButton] != 1 {
-		t.Errorf("steps %v counts %v", rep.Steps, m.Counts())
-	}
-	for _, b := range []string{ipt, ip6t} {
-		r.on(b+" -w -C OUTPUT -j UDECO-OUT", "", errExit1)
-		r.on(b+" -w -S UDECO-OUT", "", errExit1)
-		r.on(b+" -w -C INPUT -j UDECO-IN", "", errExit1)
-		r.on(b+" -w -S UDECO-IN", "", errExit1)
-	}
-	if err := m.Restore(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if u.read("etc/rc.button/reset") != stock {
-		t.Error("stock script not restored")
-	}
-}
-
-// The wrapper itself, run by a real shell: only a release after a hold of
-// 5 s or more reaches TP-Link's script, and then as ACTION=pressed.
-func TestResetWrapperScript(t *testing.T) {
-	sh, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skip("no sh")
-	}
-	dir := t.TempDir()
-	marker := filepath.Join(dir, "reset-ran")
-	orig := filepath.Join(dir, "reset.tplink")
-	if err := os.WriteFile(orig, []byte("#!/bin/sh\necho \"$ACTION\" > "+marker+"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(dir, "bin")
-	os.Mkdir(bin, 0o755)
-	if err := os.WriteFile(filepath.Join(bin, "logger"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	wrapper := filepath.Join(dir, "reset")
-	if err := os.WriteFile(wrapper, []byte(resetWrapper(orig)), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range []struct {
-		env  []string
-		want string
-	}{
-		{[]string{"ACTION=pressed", "SEEN=0"}, ""},
-		{[]string{"ACTION=released", "SEEN=1"}, ""},
-		{[]string{"ACTION=released", "SEEN=4"}, ""},
-		{[]string{"ACTION=released"}, ""},
-		{[]string{"ACTION=released", "SEEN=abc"}, ""},
-		{[]string{"ACTION=released", "SEEN=5"}, "pressed"},
-		{[]string{"ACTION=released", "SEEN=12"}, "pressed"},
-	} {
-		os.Remove(marker)
-		cmd := exec.Command(sh, wrapper)
-		cmd.Env = append([]string{"PATH=" + bin + ":/usr/bin:/bin"}, c.env...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("%v: %v %s", c.env, err, out)
-		}
-		got, _ := os.ReadFile(marker)
-		if strings.TrimSpace(string(got)) != c.want {
-			t.Errorf("%v: TP-Link script got ACTION %q, want %q", c.env, strings.TrimSpace(string(got)), c.want)
-		}
-	}
-}
-
 // R21: flushes are scoped, and a MAC still in the bridge flow list is an
 // error.
 func TestFlushFlows(t *testing.T) {
@@ -473,7 +625,11 @@ func TestFlushFlows(t *testing.T) {
 func TestPlanKeepsWatchState(t *testing.T) {
 	u, r, m := watchUnit(t)
 	r.on(addrShow, ipLine("192.168.0.205/24"), nil)
-	u.write("etc/config/firewall", "")
+	if stockBootHook {
+		u.write("etc/config/firewall", "")
+	} else {
+		breakHook(u)
+	}
 	if _, err := m.Plan(context.Background()); err != nil {
 		t.Fatal(err)
 	}

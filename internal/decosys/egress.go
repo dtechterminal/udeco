@@ -22,7 +22,8 @@ const EgressChain = "UDECO-OUT"
 // allowed packets RETURN to it unchanged; the chain only ever drops.
 //
 // IPv4 allows loopback, ESTABLISHED/RELATED, LANCIDR (controller, gateway
-// DHCP/DNS/NTP, SSH, syslog), the limited broadcast (DHCP, UniFi discovery)
+// DHCP/DNS/NTP, SSH, syslog), link-local 169.254.0.0/16 (the address br-lan
+// falls back to with no lease), the limited broadcast (DHCP, UniFi discovery)
 // and multicast (UniFi discovery 233.89.188.1, mDNS, IGMP), plus the
 // controller and gateway if they lie outside LANCIDR. Everything else is
 // dropped, DNS to outside servers included.
@@ -172,6 +173,9 @@ func (m *Manager) rules4() ([][]string, error) {
 		{"-o", "lo", "-j", "RETURN"},
 		{"-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "RETURN"},
 		{"-d", lan.String(), "-j", "RETURN"},
+		// link-local, as IPv6's fe80::/10: the unit's way to its own link
+		// when br-lan has no lease (the 169.254 fallback, the rescue SSH)
+		{"-d", "169.254.0.0/16", "-j", "RETURN"},
 		{"-d", "255.255.255.255/32", "-j", "RETURN"},
 		{"-d", "224.0.0.0/4", "-j", "RETURN"},
 	}
@@ -185,7 +189,8 @@ func (m *Manager) rules4() ([][]string, error) {
 			rules = append(rules, r)
 		}
 	}
-	rules = append(rules, m.allowTCPRules(lan)...) // RadSec servers: egressallow.go
+	rules = append(rules, m.allowTCPRules(lan)...)    // RadSec servers: egressallow.go
+	rules = append(rules, m.allowUpdateRules(lan)...) // an update check's GitHub addresses, while it runs: egressupdate.go
 	return append(rules, []string{"-j", "DROP"}), nil
 }
 

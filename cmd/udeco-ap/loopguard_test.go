@@ -55,6 +55,7 @@ func (s restoringSys) Restore(ctx context.Context) error {
 // forgets them: it no longer tracks a port as "taken out" that is in br-lan
 // again (observe mode would never act on it).
 func TestDropToObserveForgetsLoopGuardPorts(t *testing.T) {
+	stockOnly(t) // observe, hand-back or stock defaults: not in udeco firmware builds
 	h := newHarness(t, func(c *Config, o *options) { c.Takeover = true })
 	f := writeLoopRecord(t, h.root, "eth0 fdb\n")
 	h2 := newHarness(t, func(c *Config, o *options) { c.Takeover, o.holdObserve = true, true; o.root = h.root })
@@ -80,6 +81,7 @@ func TestDropToObserveForgetsLoopGuardPorts(t *testing.T) {
 // decosys, removes the record and changes nothing else; without a record it
 // builds no decosys handle at all (TestObserveMode).
 func TestObserveStartPutsLoopGuardPortsBack(t *testing.T) {
+	stockOnly(t) // observe, hand-back or stock defaults: not in udeco firmware builds
 	h := newHarness(t, nil)
 	for _, b := range []string{"usr/sbin/brctl", "usr/bin/fc"} {
 		p := filepath.Join(h.root, b)

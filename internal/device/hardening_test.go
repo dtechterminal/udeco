@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -164,5 +165,47 @@ func TestNoHistoryBeforeClockSet(t *testing.T) {
 	}
 	if es, _ := os.ReadDir(filepath.Join(x.StateDir, "system_cfg.history")); len(es) != 1 {
 		t.Errorf("history: %v", es)
+	}
+}
+
+// AllowFn admits a source outside AllowFrom as the console (udeco
+// firmware: the host an unadopted unit informs); a source it refuses is
+// dropped as before.
+func TestSSHAdoptAllowFn(t *testing.T) {
+	var admit atomic.Bool
+	s := &SSHAdopt{Listen: "127.0.0.1:0", AllowFrom: []string{""}, HostKey: filepath.Join(t.TempDir(), "k.pem"),
+		Requests: make(chan AdoptRequest, 4), AllowFn: func(host string) bool { return admit.Load() && host == "127.0.0.1" }}
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	run := func() error {
+		c, err := ssh.Dial("tcp", s.ln.Addr().String(), &ssh.ClientConfig{User: "ubnt", Auth: []ssh.AuthMethod{ssh.Password("ubnt")},
+			HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		sess, err := c.NewSession()
+		if err != nil {
+			return err
+		}
+		defer sess.Close()
+		return sess.Run("/usr/bin/syswrapper.sh set-adopt http://192.168.1.1:8080/inform " + newKey)
+	}
+	if err := run(); err == nil {
+		t.Fatal("a source neither AllowFrom nor AllowFn admits logged in")
+	}
+	admit.Store(true)
+	if err := run(); err != nil {
+		t.Fatalf("AllowFn's source: %v", err)
+	}
+	select {
+	case r := <-s.Requests:
+		if r.Key != newKey {
+			t.Errorf("request %+v", r)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no set-adopt delivered")
 	}
 }

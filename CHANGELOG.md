@@ -32,6 +32,83 @@ A gateway outage can no longer leave the Decos dark and stuck in takeover.
     that still has no carrier 30 s later and that `ethctl <port>
     phy-power` reports powered down gets `ethctl <port> phy-power up`, at
     most once per port every 5 min (an ALERT and an event).
+  - A boot script that never returns holds that repair, and the stop of
+    tmpsvr and dropbear :20001, only until 600 s of uptime (the boot
+    gate's give-up), not for good. With no smartipd line at all, a port
+    with no carrier whose PHY `ethctl` reports powered down (and that the
+    loop guard did not take out) is found by a sweep, at most once per
+    port every 5 min, and powered up after the same 30 s.
+  - When the gateway's or controller's address is the last IPv4 on
+    br-lan, the address watch first gets another one (a one-shot DHCP
+    lease that only adds the address and does not tell smartipd, else
+    169.254.x.y/16 from the last two bytes of br-lan's MAC) and only then
+    deletes it; with no replacement the address stays, so the unit never
+    ends with no IPv4.
+  - The reset button can no longer be gated by a stalled boot. Its handler
+    (`internal/decosys/reset.sh`, the one source: the launcher installs it
+    at boot, the agent in phase 1 and every Enforce) never waits for
+    `/tmp/done_boot`, the agent or `/tp_data`. A hold of 5 s (5000 ms from
+    the uptime at the press, else the kernel's SEEN, which is ms; the old
+    wrapper compared it with 5) removes everything of udeco (processes,
+    UDECO-* chains, permanent neighbours, its persist-file and cron lines,
+    `/tp_data/udeco` and its RAM directories), puts TP-Link's script back
+    and runs it as a press (its factory reset, with done_boot made for it),
+    then reboots if the unit is still up 20 s later. The persist-file and
+    cron lines go first and each flash change is synced at once, so a
+    power cycle during the cleanup cannot bring udeco back; a removal run
+    by hand as `/tp_data/udeco/reset.sh` no longer kills itself; a failed
+    TP-Link script is logged with "hold the button again". A shorter press
+    only asks for the rescue SSH. A hand-back keeps the wrapper.
+  - A key-only rescue SSH on `rescue_port` (2022): the agent serves it from
+    the start of its run (before the boot gate, in observe mode too) with
+    the owner's keys from `/tp_data/udeco/rescue_authorized_keys`, and
+    nothing else logs in (no password, no keyboard-interactive; no key, no
+    listener). It is open after `rescue_after_s` (600 s) with no inform
+    answered (from boot when none was), while `/tmp/udeco/rescue-open`
+    exists (at most 30 min), on the watchdog's reasons (no done_boot or a
+    180 s old heartbeat at 300 s of uptime) or with `rescue_open`
+    `always`, and closes
+    10 min after the last reason went; an open session stays. In takeover
+    UDECO-IN follows: the port's ACCEPT from br-lan (IPv6 from fe80::/10)
+    first while open, its DROP behind ESTABLISHED. `udeco-ap -rescue-sshd`
+    serves it alone (no takeover, no Enforce) with the port's accept first
+    in INPUT, for `deploy/rescue.sh` while no agent runs.
+  - The launcher can no longer stop TP-Link's boot. `/data/persist_shell.sh`
+    runs in the foreground of S45firewall (its firewall include), and a
+    launcher line there without `&` ran a launcher that ended in `exec
+    udeco-ap`: S45 never returned, so S84 wanDetection never powered the
+    Ethernet PHYs up and `/tmp/done_boot` never appeared (TP-Link's reset
+    script does nothing without it). `start.sh` now returns at once however
+    it is run; its detached run installs the reset wrapper, starts the
+    rescue watchdog and starts the agent in the background. The deploy
+    rewrites every line of the persist file that runs the launcher (older
+    forms, foreground, duplicates) to the one supervise line, every other
+    line byte for byte the same, and does not start the agent unless the
+    file ends with exactly that line; `--edit-persist` now only adds a
+    first line.
+  - New `deploy/rescue.sh` (shipped as `/tp_data/udeco/rescue.sh`), a
+    busybox watchdog that needs nothing of the agent. Every 15 s it
+    installs the reset wrapper again, and while `/tmp/udeco/rescue-open`
+    exists, `rescue_open` is `always`, the boot is stalled (300 s of uptime
+    without done_boot), the agent's heartbeat `/tmp/udeco/hb` is missing
+    or 180 s old, or br-lan has had no routable IPv4 for 300 s, it opens. Once done_boot exists or 600 s have passed
+    (`decosys.BootHoldMax`, whatever the reason), it takes other hosts'
+    addresses off br-lan (TP-Link's lan default 192.168.0.1/22, the inform
+    host, console_ip, the default gateway: holding one, the unit answers
+    ARP for the UCG), only after adding 169.254.x.y/16 when br-lan has no
+    other address, powers up the Ethernet PHYs ethctl reports down (never
+    while br-lan still holds such an address), and tries DHCP every 5 min
+    while br-lan has no address but a 169.254 one (TP-Link's udhcpc with an
+    empty PATH, so it cannot tell smartipd). It removes a dead or silent
+    agent's login lock, accepts
+    the rescue port (`rescue_port`, 2022) on br-lan (IPv6 from fe80::/10
+    only) and, with no agent running, starts `udeco-ap -rescue-sshd`; with
+    an agent running and no routable IPv4 the only reason, it starts that
+    server on tcp 2023 beside the agent's (see "br-lan's address on udeco
+    firmware" below). Each open and close is one line in events.log. `deploy/deco-ap.sh
+    --rescue-keys FILE` ships the owner's public keys (plain
+    `ssh-ed25519`, `ecdsa-sha2-*` or `ssh-rsa` lines, at least one) as
+    `/tp_data/udeco/rescue_authorized_keys`.
   - With no uplink port known, no carrier on any Ethernet port counts as a
     lost uplink (same timers, waits and `uplink_ssid_down` key).
   - No inform answered for 10 min turns the LED steady red (TP-Link's
@@ -46,10 +123,446 @@ A gateway outage can no longer leave the Decos dark and stuck in takeover.
     after a reboot too. Never while an inform was answered within 600 s;
     the silence counts from the later of the last answer and this run's
     boot gate.
+  - The agent no longer takes inform silence alone for a lost controller.
+    While a Deco sits in CFE recovery its bootloader answers ARP for
+    192.168.0.1 (02:66:77:55:55:10), so the other units' informs went to
+    it ("connection refused") while the UCG was up, and both the hand-back
+    and the crash-loop guard's `force-observe` marker could fire. Now:
+    - after a reply that decodes with the device key the agent pins the
+      inform host's br-lan neighbour entry (`/tp_data/udeco/controller.json`;
+      new key `controller_mac` sets it before the first one, and
+      `deploy/deco-ap.sh --controller-mac` writes that key into a config
+      that has none) and makes it a permanent neighbour at every tick, and
+      before every inform of a forced observe (takeover configured, the
+      marker in place), so the inform that ends it gets past an impostor.
+      The pinned MAC is the gateway MAC for the guest policy and the
+      uplink, and the console's sshd_port accept also wants it (`-m mac
+      --mac-source`) when the controller is console_ip and iptables has
+      the mac match;
+    - a pin whose MAC is not seen after 600 s of silence is suspended
+      (whatever `controller_loss` says), so a replaced UCG can be reached;
+      only that MAC seen again (ARP, the FDB, an inform answered via it)
+      or a re-pin ends the suspension, never an answered inform alone, and
+      a suspended pin is no gateway or console MAC;
+    - `arping` and br-lan's FDB tell a controller that is present, an
+      impostor at its address (an event, once an hour per MAC) and one that
+      is absent. Only an absent one allows a hand-back, the drop to observe
+      after a failed rollback, or the crash-loop marker. A probe sent from
+      no br-lan address in the controller's subnet (only 169.254, or the
+      controller's own address) is unknown, never absent;
+    - new key `controller_loss_action`: `rescue` (the default) keeps the
+      takeover on last-good with an absent controller and asks for the
+      rescue SSH; `handback` hands back as `controller_loss` did;
+    - new keys `rescue_after_s` (600 s; 60-86400: the silence before the
+      agent asks for the rescue SSH, `/tmp/udeco/rescue-open`, taken back
+      at the next answer), `rescue_port` (2022) and `rescue_open` (`auto`
+      or `always`), Deco only. The agent writes its heartbeat
+      `/tmp/udeco/hb` at every worker job and tick.
 
 **Built:** tested in code (fake ethctl and /proc, the reach rules with a
 fake controller, the LED states); not yet seen through a gateway outage on
 a unit.
+
+Releases carry a signed udeco firmware bundle for the Deco X20.
+
+- A new CI job builds the image from the stock TP-Link firmware. The
+  stock image is downloaded at build time and pinned by its SHA-256, so it
+  is never in the repository.
+- A `v*` tag then publishes six assets:
+  - `udeco-fw-deco-x20-<tag>.bin`: the whole image, flashable through
+    CFE's recovery page;
+  - `udeco-ap-deco-x20-armv7.gz`: the agent for a unit kept on stock
+    firmware;
+  - for each of those two, a `.manifest.json` (device, version, size,
+    SHA-256; for the image, the rootfs hash and the stock bootfs hash; for
+    the agent, the md5 of the unpacked binary);
+  - for each manifest, a `.manifest.json.sig` (ed25519, made with the
+    release key).
+- New `internal/fwbundle` is the format and its strict check, used by the
+  units to verify an update and by the pipeline to make one. New
+  `cmd/udeco-fwsign` makes, signs and verifies bundles.
+  `tools/deco-fw/genkey.sh` makes the release key.
+- A tag fails without the secret `UDECO_FW_SIGNING_KEY`, or when the
+  committed public key isn't that secret's other half. The repository's
+  key file is a placeholder until the owner generates the key, and while
+  it is, every update is refused.
+- The variable `FIRMWARE_RELEASE_REPO` (default: this repository) sends
+  the firmware assets to another repository, with the secret
+  `FIRMWARE_RELEASE_TOKEN`. A tag with a pre-release suffix is now
+  published as a GitHub pre-release. See
+  [packaging/deco](packaging/deco/README.md#firmware-releases).
+
+**Built:** tested in code (round trips, tampering, wrong keys, truncated
+images, downgrades), and the image checks were run against the stock 1.3.0
+image. No release has been made with it yet.
+
+The Decos now update themselves from GitHub releases.
+
+- The agent checks the latest release of `update_repo`
+  (`dtechterminal/udeco` by default) every `update_check_s` (6 h, with
+  jitter), anonymously, keeping the ETag and honouring the rate limit.
+  The egress firewall opens tcp/443 to GitHub's resolved addresses for
+  that check only. TLS uses the system's CAs or, on the stock rootfs
+  (which has none), roots built into the agent.
+- A release is taken only when its manifest verifies against the release
+  key built into the agent, and never as a downgrade. The payload goes to
+  `/tmp` only with twice its size plus 20 MB of memory available, and it
+  is checked against the manifest as it streams in. Nothing runs unless
+  the unit is adopted, the controller answered under the device key in the
+  last 10 min, the boot is complete, no rescue SSH session is open and no
+  other update is under way.
+- **Stock firmware:** the new agent is staged next to the old one, and
+  the launcher swaps it in while no agent runs. It rolls back to the
+  previous agent if the new one has no answer from the controller within
+  10 min, or needs a 4th start. A version rolled back is never taken
+  again.
+- **udeco firmware:** the update is reported as "update <version>
+  available: flash via CFE recovery" once its signed manifest verifies.
+  The image is not downloaded: nothing on the unit could use it, and in
+  `/tmp` (ramfs) it would hold 26-64 MB of RAM until reboot. The on-unit A/B
+  writer is built and tested against a fake flash, but it stays off
+  (`abSlotSwitchVerified`) until CFE's slot selection is proven on a
+  bench unit.
+- **The controller's upgrade command:** it installs a signed udeco bundle
+  named by its URL. On udeco firmware, Ubiquiti's UAL6 image is refused
+  without a byte being downloaded, and the unit keeps reporting its own
+  version. On stock firmware it is faked as before.
+- New config keys: `update_channel` (`stable` or `off`), `update_repo`,
+  `update_check_s` and `update_flash` (`auto` or `off`: report only).
+
+**Built:** tested in code (a fake GitHub API, signature, key, placeholder
+key, downgrade and low-memory refusals, the egress holes, the launcher's
+swap and rollbacks in a shell, the A/B writer on a fake MTD); not yet run
+on a unit, and no signed release exists to take.
+
+The firmware image is now built: the stock X20 1.3.0 rootfs, stripped,
+with the agent in it (`tools/deco-fw`, `firmware/deco-x20`).
+
+- **Image tool.** `tools/deco-fw/deco_fw_tool.py` (from the owner's gist)
+  now reads the UBI layout from the headers. It checks every PEB as Linux
+  UBI does on attach.
+  - It fixes the gist's `used_ebs` defect. The squashfs volume is a static
+    one, and the image keeps all 175 of its LEBs mapped by default.
+  - It gains `verify`, which runs every check build runs on any image.
+  - It gains `elfdeps`, which fails a strip that breaks a shared library.
+  - `fixcrc` on stock is byte-identical.
+- **Removed from the rootfs:** the gist's STRIP services, their daemons and
+  the libraries nothing needs any more. Every TP-Link listener goes too:
+  telnet, tmpsvr, tddp, uhttpd, and in production TP-Link's dropbear.
+- **Added to the rootfs:**
+  - the agent as a procd service (S90, respawned);
+  - the boot watchdog `/usr/sbin/udeco-rescue` (S13, made from
+    `deploy/rescue.sh`);
+  - `phy_restore` (S12, PHYs up after phyLinkDown);
+  - AP-mode defaults in RAM, with lan `proto none` (the agent's own DHCP
+    client holds br-lan's lease) and no 192.168.0.1 (S24);
+  - a firmware reset handler: a 5 s hold is a factory default through
+    TP-Link's `config_factory()`; a shorter press opens the rescue SSH for
+    30 min.
+- `tools/deco-fw/build.sh` checks the stock pin and the agent's
+  architecture, and fails on a broken tree before anything is written.
+  Builds are reproducible. `tools/deco-fw/ci-build.sh` is the CI entry: it
+  downloads TP-Link's official zip, then builds the `udecofw` agent and the
+  image.
+
+**Built:** tested in code (a synthetic UBI image, the stock image when
+`DECO_STOCK_BIN` is set, the reset handler on a fake root), and
+cross-checked with ubi_reader. Not yet flashed to a unit. The KEEP and
+VERIFY services, and which of them listen, are to be checked on a bench
+unit.
+
+On udeco firmware, a unit finds its controller the way a UniFi AP does
+(firmware design §3.2-§3.4).
+
+- **L2 discovery.** New `internal/discovery` speaks UniFi discovery on UDP
+  10001. It answers a v1 probe (`01 00 00 00`) or a v2 probe at any time,
+  only from the LAN and rate-limited. While unadopted, it announces the
+  unit every 10 s to br-lan's broadcast address and to 233.89.188.1. Both
+  carry the inform's identity: the MAC, IP, UAL6, version, hostname,
+  uptime and the default flag. The format comes from Wireshark's UBDP
+  dissector, nmap's `ubiquiti-discovery` script and public captures. It
+  has golden and fuzz tests, but no UAL6 capture to compare against yet.
+- **Which inform URL.** The agent picks the URL before each inform
+  (`cmd/udeco-ap/ctlfind.go`), in this order:
+  1. the session's URL (a setparam or set-inform);
+  2. DHCP option 43, sub-option 1, from the lease the firmware's DHCP
+     client writes to `/tmp/udeco/lease.json` (`discovery.LeaseInfo`);
+  3. `unifi` through the lease's resolvers;
+  4. the source of the last discovery request;
+  5. `inform_url`.
+
+  Unadopted, a source that leaves 3 informs in a row unanswered gives way
+  to the next. The URL that adopts the unit becomes the session's.
+  Adopted, the unit uses its session's URL. Only once the controller has
+  been silent for 600 s does every other inform try another source. That
+  source becomes the session's URL only when its reply decodes with the
+  device key (I4).
+- In firmware builds (tag `udecofw`), `inform_url` defaults to
+  `http://unifi:8080/inform` and may name a host. The stock deployment is
+  unchanged: it informs the session's URL, runs no discovery and still
+  requires an IPv4 `inform_url`.
+
+**Built:** tested in code (each source, the order, the failover, an
+impostor answering under the factory key, adoption via option 43 end to
+end). Not yet seen against the UniFi Network app.
+
+The agent built for udeco firmware (tag `udecofw`) behaves like a UniFi
+AP's own software (firmware design §4-§7, §10). The default build, for
+units on stock firmware, is unchanged.
+
+- **No observe mode and no hand-back.** Takeover is always on. The
+  force-observe marker is never written, and `controller_loss_action
+  handback` becomes `rescue`. A failed apply with no last-good, or a
+  controller that stays absent, keeps the takeover and asks for the rescue
+  SSH. `dropToObserve`, `HandBack` and decosys `Restore`'s TP-Link restarts
+  are not in the build (`internal/decosys` `services_udecofw.go`).
+- **Crash loop.** A crash loop backs off 1, 2, 4 … 60 min, and Wi-Fi keeps
+  running meanwhile. After 3 back-offs the unit reboots once; a record in
+  `/tp_data/udeco/crash-reboot` stops a second reboot until an inform is
+  answered. Every start counts, a resource-limit exit included.
+- **Factory default.** A controller `setdefault` (Forget) and
+  `udeco-ap -factory-default` both run one function. It sets the LED to
+  resetting and stops the agent through `/etc/init.d/udeco`, then removes
+  udeco's chains and the controller's neighbour entry. It deletes the
+  session, `controller.json` and the rescue keys in `/tp_data` (keeping
+  `events.log`), syncs, runs TP-Link's `config_factory()` and reboots.
+  New `device.Session` hooks (`OnSetDefault`, `OnUpgrade`) carry the
+  controller's setdefault and upgrade to the firmware's code.
+- **SSH adoption on port 22.** `sshd_port` defaults to 22 and may be 22.
+  The login lock, which guards TP-Link's root logins on 22, is off.
+- **Own DHCP client.** New `internal/dhcpc` handles br-lan's lease, with
+  renew, rebind and expiry. It writes the lease, with option 43 and the
+  DNS servers, to `/tmp/udeco/lease.json` in the form `discovery.LeaseInfo`
+  reads, plus `opt43_hex`, `lease_s` and `obtained`. It sets nothing else
+  but a default route when there is none. It never takes the gateway's,
+  the controller's or 192.168.0.1 (decosys `ForbiddenUnitAddr`, the rule
+  `watch.go` applies). A new address goes on before the old one goes, so
+  br-lan always keeps an IPv4. It holds the lease on every udeco image
+  (smartipd stripped, lan `proto none`: see "br-lan's address on udeco
+  firmware" below), and waits only while a udhcpc already runs on br-lan.
+- **LED.** decosys `LEDFor`/`LEDCalls` map the UniFi states onto the Deco's
+  leds daemon:
+  - pending adoption: `init unbound` (not yet verified on a unit);
+  - connected: `conn online`;
+  - controller lost: `conn offline`;
+  - rescue open: `conn ap-lost`;
+  - upgrading: `device upgrading`;
+  - resetting: `device resetting`;
+  - locate: unchanged.
+
+**Built:** tested in code under both builds (`go test -tags udecofw`):
+a fake DHCP server, the back-off sequence, the factory default's order on
+a fake root, and the LED states. Not yet run on a unit.
+
+The firmware pieces now work as one (firmware design §14 lists what is
+built, gated and not built).
+
+- **A freshly flashed unit starts.** With no config file, the firmware
+  agent starts on its defaults (`inform_url` `http://unifi:8080/inform`,
+  `sshd_port` 22) instead of exiting at once under procd's respawn. It
+  needs no `console_ip`. Its state is in `/tp_data/udeco`
+  even when it reads the image's `/etc/udeco/udeco-ap.json`. The stock
+  deployment still requires both keys.
+- **One factory default.** The image's reset handler runs
+  `udeco-ap -factory-default -reason button`, the same function as the
+  controller's setdefault. It does the steps itself only when that binary
+  is missing or fails.
+- **The image's reset handler stays.** Firmware builds of the agent never
+  install the stock deployment's reset wrapper over it, in phase 1 or at
+  any Enforce.
+- **Baked rescue keys.** The agent and `udeco-ap -rescue-sshd` read the
+  image's `/etc/udeco/rescue_authorized_keys` as well as
+  `/tp_data/udeco/rescue_authorized_keys`, so a factory default leaves the
+  owner's baked keys working.
+- **The lease under netifd.** Should a config still run netifd's udhcpc
+  on lan (the image sets `proto none`, so it runs none), the image's
+  `/etc/udhcpc.user` writes that lease to `/tmp/udeco/lease.json`, and the
+  agent's own client waits while that udhcpc holds br-lan.
+  `discovery.ReadLease` now also takes option 43 as `opt43_hex`.
+- **No name lookups outside the lease.** The inform client never resolves
+  a host name (only the lease's DNS servers do, in ctlfind). Off the unit,
+  as in tests, discovery announcements go only to the agent's own socket.
+- **CI.** The firmware job no longer builds an unused stock agent. Before
+  the first tag, its version is `v0.0.1-0.dev.<run>`, which
+  `udeco-fwsign` accepts (see "CI runs every test suite" below for the
+  dev version after a tag).
+
+**Built:** tested in code (the hook's lease read back by `ReadLease`, the
+handler with a working and a failing agent, both key files, the missing
+config in both builds), and an image
+built locally from the pinned stock zip with the `udecofw` agent, then
+signed and verified with a throwaway key. Not yet flashed to a unit.
+
+Review fixes to the firmware and its release pipeline, before any unit
+runs it:
+
+- **The controller's Wi-Fi is applied.** Firmware builds force `apply` on
+  with takeover. A freshly flashed unit's `{}` config left it off, so every
+  `system_cfg` was only logged and no UniFi SSID came up.
+- **No hand-back in bcmwifi either.** Firmware builds run bcmwifi with
+  `NoHandBack`. A failed first apply with no last-good leaves the radios
+  as they are (`ErrNoHandBack`), and never restarts TP-Link's hostapd with
+  TP-Link's SSIDs.
+- **TP-Link's Wi-Fi daemons are stopped.** Phase-1 images keep awnd,
+  sync-server, nrd, wpsd, conn-indicator, server-probe, tsched, acsd2 and
+  the procd Wi-Fi triggers. They change the radios, deauth clients and set
+  the LED under the agent. The firmware stop list stops those, as the stock
+  takeover does, and never starts them again. Management, cloud and wan are
+  left alone.
+- **Moving a unit from the stock deployment.** The deployment's firewall
+  include for `/data/persist_shell.sh` survives a CFE flash in TP-Link's
+  user-config. It would have started the stock agent from `/tp_data` at
+  S45, ahead of the image's own. `udeco-defaults` now deletes, in RAM, every
+  firewall include and cron line that runs a script from `/data` or
+  `/tp_data`. Each `uci-defaults` line is also its own uci call now, so a
+  delete of a missing option no longer stops later lines.
+- **Rescue SSH during a crash-loop back-off.** The waiting agent serves the
+  rescue SSH for the whole back-off. The watchdog starts no rescue server
+  while a udeco-ap process exists, so for up to an hour at a time nothing
+  listened.
+- **br-lan keeps an IPv4.** The agent's link-local guard (`lanFallback`)
+  adds the MAC's `169.254.x.y/16` after 60 s with no routable IPv4, and
+  removes it once a routable address is back, whoever holds the lease. It
+  is that address's only owner (see "br-lan's address on udeco firmware"
+  below).
+- **SSH adoption.** While unadopted, the firmware's adopt SSH on 22 also
+  admits the host the unit informs (set-adopt and set-inform only), so a
+  unit with no `console_ip` can be adopted the way Network 10.6 does it.
+- **An empty reply is no controller.** While adopted and the controller is
+  lost, an alternative inform URL that answers with an empty 200 no longer
+  counts as the controller answering. Any LAN host could have reset the
+  controller-loss state that way.
+- **Factory default.** It also erases bcmwifi's last-good Wi-Fi (`state/`,
+  the old site's SSIDs and passphrases), `spectrum.json` and `alive`. A
+  failed LED or neighbour step no longer counts as a failed reset. Once the
+  reboot is issued it exits 0, so the reset handler never runs a second
+  `config_factory()` during shutdown.
+- **CI.**
+  - Only a tag is signed. A branch push or a manual run of any branch was
+    signed with the release key before.
+  - Every image bakes in the owner's committed
+    `firmware/deco-x20/rescue_authorized_keys.pub`, and a tag fails while
+    that file holds no key.
+  - With `FIRMWARE_RELEASE_REPO` set to another repository, only the
+    `udeco-fw-*` files go there. The agent bundle stays in this
+    repository's release, where stock-firmware units poll for it.
+
+**Built:** tested in code under both builds, plus the overlay scripts
+under `sh` with a fake uci. Not yet run on a unit. What TP-Link's Wi-Fi
+broadcasts before the first provision is still unknown (firmware design
+open question 14).
+
+br-lan's address on udeco firmware (firmware design §3.1):
+
+- **Before (rc.2):** the image kept TP-Link's smartipd and the agent's DHCP
+  client stayed off beside it. smartipd starts udhcpc only on events from
+  TP-Link's daemons, so on Bedroom (2026-11-30) the unit sent no DHCP at
+  all and never informed, and with the agent alive no rescue opened.
+- **Now:**
+  - **The agent's client always holds the lease.** smartipd is stripped
+    (`strip.txt`; with no lease in AP mode it would also have started a
+    DHCP server of its own on 192.168.0.1), and `udeco-defaults` sets
+    `network.lan.proto=none`, so netifd brings br-lan up with no address
+    and runs no udhcpc. The client waits only while a udhcpc already runs
+    on br-lan.
+  - **The client is supervised.** `dhcpSupervise` starts it again 10 s
+    after it ends for any reason but the agent's stop: br-lan missing, a
+    socket that will not open, 5 receive or 5 send errors in a row, a
+    panic. Every 5 s a run checks br-lan's ifindex and ends when netifd
+    has removed or rebuilt br-lan; before, its socket stayed on the old
+    interface and it never heard a reply again. Every bind and renew puts
+    the leased address back on br-lan. An end is an event in `events.log`
+    only when it starts a streak or changes the reason, at most 3 an hour,
+    so a client that keeps failing does not rewrite the flash all day.
+  - **Link-local guard.** `lanFallback`, whoever holds the lease, puts the
+    MAC's `169.254.x.y/16` on br-lan after 60 s without a routable IPv4
+    (not link-local, not 192.168.0.1, not the controller's) and takes it
+    off once a routable one is back, whoever put it on. It is that
+    address's only owner. A lost lease's address stays until a new lease
+    replaces it, recorded in `/tmp/udeco/lease.json.held` so a restarted
+    client still removes it. The inform never reports the link-local
+    address as the unit's.
+  - **Rescue with no address.** After 300 s without a routable IPv4 the
+    agent opens its rescue SSH on `rescue_port` (2022), and the egress
+    fence lets `169.254.0.0/16` through as it does `fe80::/10`. The boot
+    watchdog opens on the same condition: it puts the link-local address
+    on, tries DHCP every 300 s and, with the agent running, serves its own
+    key-only `udeco-ap -rescue-sshd` on tcp 2023 (the next port up when
+    `rescue_port` or `sshd_port` is 2023) beside the agent's, so the way
+    in over `169.254.<MAC byte 5>.<MAC byte 6>` or `fe80::` does not hang
+    on the agent's own rescue decision. When the agent stops or starts, or
+    a lease closes the rescue, that server is drained: its listener closes
+    at once and open sessions go on until they end (at most 1 h).
+
+**Built:** tested in code under both builds (a fake DHCP server, br-lan
+rebuilt under the client, the guard's add and remove, the watchdog's 2023
+server and its drain in a shell). Not yet run on a unit: the first bench
+run must show a lease within 60 s, and the link-local address with the
+rescue on 2022 and 2023 while DHCP is blocked.
+
+CI runs every test suite:
+
+- The test job, which every other job needs, now also runs `go vet` and
+  `go test` with `-tags udecofw`, and the Python tests of `tools/deco-fw`
+  (with squashfs-tools, so the squashfs round trips run). The firmware
+  agent's own tests and the image tool's and the overlay's tests never
+  ran in CI before, though a tag built, signed and published that image.
+- A firmware build that is not a tag is versioned above the last tag and
+  below every release after it: `v0.3.9-rc.3.dev.<run>` after
+  `v0.3.9-rc.3`, `v0.3.10-0.dev.<run>` after `v0.3.9`. Before,
+  `v0.3.9-rc.3-dev.<run>` sorted above `v0.3.9-rc.4`, so a unit on that
+  image refused rc.4 from the controller's upgrade command as not newer,
+  and `v0.3.9-dev.<run>` sorted below `v0.3.9`, so a unit on newer dev
+  code was offered the older release.
+
+**Built:** `TestCIRunsEveryTestSuite` and `TestCIDevVersionOrder` (the
+version step's own script, against `internal/fwbundle`'s order) hold
+both. Not yet run on GitHub.
+
+Review fixes to the rescue SSH and the boot watchdog:
+
+- **The watchdog reads the agent's config.** On udeco firmware with no
+  `/tp_data/udeco/udeco-ap.json`, the agent reads the image's
+  `/etc/udeco/udeco-ap.json` (`build.sh --config`) and the watchdog read
+  none: it served and reported 2022 while the agent listened on the
+  image's `rescue_port`, ignored its `rescue_open` and `console_ip`, and
+  could put its link-local server on the agent's port. It now picks the
+  file as `/etc/init.d/udeco` does and passes it to `-rescue-sshd`.
+- **The reported rescue port is the served one.** A `rescue_port` of 22 or
+  equal to `sshd_port`, which the agent refuses, made the watchdog accept
+  and report that port while its server listened on 2022.
+- **Fewer flash writes from a server that keeps ending.** Each restart of
+  the watchdog's `-rescue-sshd` wrote its "listening" line to `events.log`
+  again (up to 240 an hour). A server now writes its state only when it
+  differs from what the last one on that port noted this boot
+  (`/tmp/udeco/rescue-sshd.noted.<port>`).
+- **No event lost between writers.** The agent, a `-rescue-sshd` and the
+  watchdog each rewrote `events.log` through one shared `events.log.tmp`,
+  so one could drop another's line or rename a half-written file. Each now
+  appends its line, and the trim runs under a flock on
+  `/tmp/udeco/events.lock`.
+- **The watchdog's DHCP address has an owner.** Its one-shot lease, which
+  nothing renews, is recorded in `/tmp/udeco/lease.json.held` when the
+  agent holds no lease, so the agent's client removes it at its first bind
+  when the new lease is another address.
+- **Back-off sessions stay under the keys.** A rescue session opened during
+  a crash-loop back-off went on in the agent with nothing reading the keys
+  for it: a key taken out did not end it, and the updater did not see it.
+  Now the keys are read for it, the updater waits for it, and it is ended
+  1 h after the wait at the latest.
+- **Silent connections cannot lock the owner out.** A client holding every
+  rescue slot without logging in kept the owner's key out. A connection now
+  has 10 s to log in, and with every slot taken the oldest one not logged in
+  is closed for the new one.
+- **A keys file read error is not "no keys".** An I/O error reading
+  `rescue_authorized_keys` closed the listener until the file changed. The
+  keys now stay, and the file is read again on every pass.
+
+**Built:** tested in code: the watchdog's `port()`, `llcidr` and config
+choice against the agent's (stock and the generated `udeco-rescue`), the
+held file, the event writers' lock, a restarted server's events, a keys
+read failure, the back-off session's key removal and cap, and pre-login
+eviction. Not yet run on a unit.
 
 ## v0.3.8 (2026-11-29)
 

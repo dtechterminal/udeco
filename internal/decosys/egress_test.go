@@ -18,6 +18,7 @@ var (
 		"-A UDECO-OUT -o lo -j RETURN",
 		"-A UDECO-OUT -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN",
 		"-A UDECO-OUT -d 192.168.0.0/24 -j RETURN",
+		"-A UDECO-OUT -d 169.254.0.0/16 -j RETURN",
 		"-A UDECO-OUT -d 255.255.255.255/32 -j RETURN",
 		"-A UDECO-OUT -d 224.0.0.0/4 -j RETURN",
 		"-A UDECO-OUT -j DROP",
@@ -88,7 +89,7 @@ func TestEgressRepairsDrift(t *testing.T) {
 	if err := m.Egress(context.Background(), true); err != nil {
 		t.Fatal(err)
 	}
-	rules := append(append([]string{}, wantRules4[:5]...), "-A UDECO-OUT -d 10.9.9.9/32 -j RETURN", "-A UDECO-OUT -j DROP")
+	rules := append(append([]string{}, wantRules4[:len(wantRules4)-1]...), "-A UDECO-OUT -d 10.9.9.9/32 -j RETURN", "-A UDECO-OUT -j DROP")
 	want := append([]string{ipt + " -w -S UDECO-OUT", ipt + " -w -F UDECO-OUT"}, prefixed(ipt, rules)...)
 	want = append(want, ipt+" -w -C OUTPUT -j UDECO-OUT")
 	diff(t, r.take(), want)

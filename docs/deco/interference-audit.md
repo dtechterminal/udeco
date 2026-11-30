@@ -169,6 +169,10 @@ persistent state, reboots the unit, or runs `wifi`, `network` or init scripts ne
      4. DROP tcp/20001, tcp+udp/20002, tcp/80, tcp/443 and tcp/20003.
      5. Fall through for everything else.
    - Follow the management interface, so R5 also covers D17.
+   - The rescue SSH (`rescue_port`, 2022; `cmd/udeco-ap/rescue.go`, key-only): ACCEPT `-i br-lan` (IPv6 also
+     `-s fe80::/10`) as the chain's first rule while the rescue is open, and a DROP of the port right behind
+     ESTABLISHED either way (closing refuses new connections and leaves an open session). UDECO-LOCK drops
+     only :22, so nothing of udeco's drops the open port first.
    - Install it in phase 1 of R1. Re-assert it every tick and count re-inserts.
    - Safety: if the management-source config is empty, rule 2 accepts :22 from all of br-lan.
    - Test (unit): rule generation.
@@ -186,7 +190,9 @@ persistent state, reboots the unit, or runs `wifi`, `network` or init scripts ne
    - Test: a unit test with a 2025 clock.
 8. **R8 Address and DHCP watch.** Every tick:
    - (a) if br-lan carries any IPv4 address other than the current lease (192.168.0.1/22 in particular),
-     `ip addr del` it at once and log a loud event;
+     `ip addr del` it at once and log a loud event; when it is the last IPv4 on br-lan, first add a
+     replacement (a one-shot address-only DHCP lease, else 169.254.x.y/16 from br-lan's MAC) and keep it
+     without one, so the unit never ends with no IPv4;
    - (b) alarm on any `udhcpd` process, any `wifi disconn*` or `ethctl … phy-power` child, or any `smartip:`
      logread line containing disconnect, clear ip, phy-power or restart udhcpc.
    - Test: fake logread/ps/ip output in unit tests.
@@ -215,15 +221,20 @@ persistent state, reboots the unit, or runs `wifi`, `network` or init scripts ne
     - (j) the R4 memory figures.
     - Test: table-driven unit tests over fake command output.
 11. **R11 Reset button wrapper.**
-    - At takeover, copy `/etc/rc.button/reset` to `/etc/udeco/reset.tplink` and install a wrapper in its place.
-      The wrapper:
-      - ignores ACTION=pressed (logs only);
-      - on ACTION=released with `SEEN` ≥ 5, execs the saved script;
-      - on a shorter press, logs and blinks the LED.
+    - One source, `internal/decosys/reset.sh`: the launcher installs it at boot (`reset.sh install`, at S45,
+      with no agent and no `/tmp/done_boot`), the agent in phase 1 and every Enforce; TP-Link's script is saved
+      in the run directory first. Hand-back keeps it.
+      The wrapper (never gated on `/tmp/done_boot`, the agent or `/tp_data`):
+      - on ACTION=pressed records the uptime;
+      - on ACTION=released with a hold of 5000 ms or more (from that record, else `SEEN`, which is ms), removes
+        udeco (processes, UDECO-* chains, permanent neighbours, the persist and cron lines, `/tp_data/udeco` and
+        the RAM directories), puts TP-Link's script back and runs it with ACTION=pressed, `/tmp/done_boot` made
+        for it; reboots if the unit is still up 20 s after it returns;
+      - on a shorter press (50 ms or more), asks for the rescue SSH (`/tmp/udeco/rescue-open`), nothing else.
     - Re-install it every tick, because /etc is ramfs.
     - Document that a factory reset loses root (B4).
-    - Test on .205: run the wrapper by hand with `ACTION=released SEEN=1` (expect no action) and
-      `ACTION=pressed` (expect no action). Never run it with SEEN ≥ 5.
+    - Test on .205: run the wrapper by hand with `ACTION=released SEEN=120` (expect the rescue request only) and
+      `ACTION=pressed` (expect a log line only). Never run it with SEEN ≥ 5000.
 12. **R12 Harden ssh-adopt (:2222).**
     - Before adoption, keep console_ip filtering.
     - After adoption, require the controller-provided device SSH credentials instead of accepting any password

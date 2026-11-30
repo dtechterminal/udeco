@@ -31,6 +31,7 @@ func writeFCOff(t *testing.T, h *harness) {
 // (RunDir/fc-off) turns it back on through a bcmwifi handle built for that
 // alone; without the record nothing is built (TestObserveMode).
 func TestObserveRestoresFlowCache(t *testing.T) {
+	stockOnly(t) // observe, hand-back or stock defaults: not in udeco firmware builds
 	h := newHarness(t, nil)
 	fw := fcWifi{h.wifi}
 	h.a.o.newWifi = func(bcmwifi.Options) wifiApplier { h.built++; return fw }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dtechterminal/udeco/internal/fwbundle"
 	"github.com/dtechterminal/udeco/internal/repotest"
 )
 
@@ -108,5 +109,155 @@ func TestChangelogNamesEveryRelease(t *testing.T) {
 	}
 	if _, err := exec.Command(sh, filepath.Join(repotest.Root(t), ".github/release-notes.sh"), "v0.0.0-none").Output(); err == nil {
 		t.Error("release-notes.sh printed notes for a tag with no section")
+	}
+}
+
+// ciJob is the text of one job of ciWorkflow: its "  name:" line and every
+// line under it up to the next job.
+func ciJob(t *testing.T, name string) string {
+	t.Helper()
+	var job []string
+	in := false
+	for _, line := range strings.Split(repotest.Read(t, ciWorkflow), "\n") {
+		top := strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "   ") && strings.HasSuffix(line, ":")
+		switch {
+		case top && strings.TrimSpace(line) == name+":":
+			in = true
+		case top || (line != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "#")):
+			in = false
+		}
+		if in {
+			job = append(job, line)
+		}
+	}
+	if len(job) == 0 {
+		t.Fatalf("%s: no job %q", ciWorkflow, name)
+	}
+	return strings.Join(job, "\n")
+}
+
+// ciRun is the "run: |" block of the step named step in job, unindented.
+func ciRun(t *testing.T, job, step string) string {
+	t.Helper()
+	lines := strings.Split(job, "\n")
+	for i, line := range lines {
+		if strings.TrimSpace(line) != "- name: "+step {
+			continue
+		}
+		for j := i + 1; j < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[j]), "- "); j++ {
+			if strings.TrimSpace(lines[j]) != "run: |" {
+				continue
+			}
+			var body []string
+			indent := ""
+			for _, l := range lines[j+1:] {
+				if indent == "" {
+					indent = l[:len(l)-len(strings.TrimLeft(l, " "))]
+				}
+				if l != "" && !strings.HasPrefix(l, indent) {
+					break
+				}
+				body = append(body, strings.TrimPrefix(l, indent))
+			}
+			return strings.Join(body, "\n") + "\n"
+		}
+	}
+	t.Fatalf("%s: no step %q with a run: | block", ciWorkflow, step)
+	return ""
+}
+
+// The test job, which every other job needs, runs every test suite the
+// repository has: both builds of the Go code (the udeco firmware's,
+// -tags udecofw, has tests the default build never compiles) and the
+// image tool's and the overlay's Python tests. Dropping one would let a
+// tag build, sign and publish an image that suite never checked.
+func TestCIRunsEveryTestSuite(t *testing.T) {
+	job := ciJob(t, "test")
+	for _, step := range []string{
+		"run: go vet ./...",
+		"run: go test ./...",
+		"run: go vet -tags udecofw ./...",
+		"run: go test -tags udecofw ./...",
+		"run: python3 -I -B -m unittest discover -v -s tools/deco-fw -p 'test_*.py'",
+		"sudo apt-get install -y -q squashfs-tools", // or the squashfs round trips skip
+	} {
+		if !strings.Contains(job, step) {
+			t.Errorf("%s: the test job has no %q", ciWorkflow, step)
+		}
+	}
+	for _, name := range []string{"build", "modules", "rrbshim", "firmware"} {
+		needs := regexp.MustCompile(`(?m)^    needs: (.*)$`).FindStringSubmatch(ciJob(t, name))
+		if needs == nil || !regexp.MustCompile(`\btest\b`).MatchString(needs[1]) {
+			t.Errorf("%s: job %s does not need test", ciWorkflow, name)
+		}
+	}
+}
+
+// The firmware job's version for a build that is not a tag sorts above the
+// last tag and below every release that can follow it (fwbundle Compare,
+// the order the units' updater goes by), so a unit on a dev image is never
+// offered an older release and never takes itself for newer than the next
+// one. Runs the step's own script, with a fake git.
+func TestCIDevVersionOrder(t *testing.T) {
+	sh, err := exec.LookPath("bash") // GitHub's run: shell
+	if err != nil {
+		if sh, err = exec.LookPath("sh"); err != nil {
+			t.Skip("no bash or sh")
+		}
+	}
+	script := ciRun(t, ciJob(t, "firmware"), "version")
+	bin := t.TempDir()
+	git := "#!/bin/sh\ncase $1 in\ndescribe) [ -n \"$FAKE_TAG\" ] || exit 128; echo \"$FAKE_TAG\" ;;\nlog) echo 2026-11-30T00:00:00Z ;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(git), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	version := func(ref, refType, tag string) string {
+		t.Helper()
+		out := filepath.Join(t.TempDir(), "out")
+		cmd := exec.Command(sh, "-e", "-c", script)
+		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"GITHUB_OUTPUT="+out, "GITHUB_REF_TYPE="+refType, "GITHUB_REF_NAME="+ref,
+			"GITHUB_RUN_NUMBER=57", "FAKE_TAG="+tag)
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("version step (tag %q): %v\n%s", tag, err, b)
+		}
+		b, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range strings.Split(string(b), "\n") {
+			if v, ok := strings.CutPrefix(l, "version="); ok {
+				if _, err := fwbundle.ParseVersion(v); err != nil {
+					t.Fatalf("version step (tag %q): %v", tag, err)
+				}
+				return v
+			}
+		}
+		t.Fatalf("version step (tag %q) wrote no version=: %q", tag, b)
+		return ""
+	}
+	if v := version("v0.3.9-rc.4", "tag", "v0.3.9-rc.3"); v != "v0.3.9-rc.4" {
+		t.Errorf("a tag's version is %s, want the tag v0.3.9-rc.4", v)
+	}
+	for _, c := range []struct {
+		last  string // the last tag ("" none)
+		below []string
+		above []string
+	}{
+		{"v0.3.9-rc.3", []string{"v0.3.9-rc.3", "v0.3.8"}, []string{"v0.3.9-rc.4", "v0.3.9-rc.10", "v0.3.9", "v0.4.0"}},
+		{"v0.3.9", []string{"v0.3.9", "v0.3.9-rc.4"}, []string{"v0.3.10-rc.1", "v0.3.10-alpha", "v0.3.10", "v0.4.0"}},
+		{"", []string{"v0.0.0"}, []string{"v0.0.1-rc.1", "v0.0.1", "v0.1.0"}},
+	} {
+		dev := version("deco", "branch", c.last)
+		for _, w := range c.below {
+			if n, err := fwbundle.CompareVersions(dev, w); err != nil || n <= 0 {
+				t.Errorf("after tag %q the dev build %s does not sort above %s (%d, %v)", c.last, dev, w, n, err)
+			}
+		}
+		for _, w := range c.above {
+			if n, err := fwbundle.CompareVersions(dev, w); err != nil || n >= 0 {
+				t.Errorf("after tag %q the dev build %s does not sort below %s (%d, %v)", c.last, dev, w, n, err)
+			}
+		}
 	}
 }

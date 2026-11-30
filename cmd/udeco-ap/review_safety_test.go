@@ -59,6 +59,48 @@ func TestGatewayAddressNeverBecomesUnitIP(t *testing.T) {
 	}
 }
 
+// The link-local fallback is never the unit's address: with only it on
+// br-lan, decosys is told nothing (its 169.254.0.0/16 as LANCIDR would make
+// the address watch delete the real lease); once a lease comes after it
+// (169.254.x.y still first on br-lan) and the default route with it, the
+// lease is what decosys gets and what the inform reports, whichever
+// address the collector put first.
+func TestLinkLocalNeverBecomesUnitIP(t *testing.T) {
+	const ll = "169.254.38.252/16"
+	var mu sync.Mutex
+	addrs := []string{ll}
+	h := newHarness(t, func(c *Config, o *options) { c.Takeover = true })
+	h.col.snap = func() *apstate.Snapshot {
+		mu.Lock()
+		defer mu.Unlock()
+		s := testSnapshot()
+		s.IP, s.Netmask = "169.254.38.252", "255.255.0.0" // a collector that took the first
+		s.IPv4s = append([]string(nil), addrs...)
+		return s
+	}
+	h.start()
+	n := 0
+	eventually(t, "a few readings", func() bool { n++; return n > 20 && h.rec.count("enforce") > 0 })
+	mu.Lock()
+	addrs = []string{ll, "192.168.0.232/24"} // the lease, after the fallback
+	mu.Unlock()
+	eventually(t, "the lease handed to decosys", func() bool {
+		return h.rec.index("setlan:192.168.0.1,192.168.0.0/24,192.168.0.232") >= 0
+	})
+	h.stop()
+	for _, c := range h.rec.list() {
+		if strings.HasPrefix(c, "setlan:") && strings.Contains(c, "169.254.") {
+			t.Fatalf("the link-local fallback was handed to decosys: %s", c)
+		}
+	}
+	if n := strings.Count(h.logs.all(), "only the link-local fallback"); n != 1 {
+		t.Errorf("refusal logged %d times, want once", n)
+	}
+	if h.a.x.Dev.IP != "192.168.0.232" || h.a.x.Dev.Netmask != "255.255.255.0" {
+		t.Errorf("the inform reports %s/%s, want the lease", h.a.x.Dev.IP, h.a.x.Dev.Netmask)
+	}
+}
+
 // R9 across an agent restart: a port the loop guard took out stays out of
 // br-lan when the agent restarts (crash, deploy, R4 exit). The new agent must
 // still know it took it out, or it never brings it back: FDB evidence is not

@@ -242,6 +242,7 @@ var want205 = []string{
 }
 
 func TestEnforceSatellite(t *testing.T) {
+	stockLists(t) // the TP-Link stop lists (services_stock.go)
 	ctx := context.Background()
 	u := newUnit(t, "205")
 	r := newFakeRun()
@@ -302,6 +303,7 @@ func TestEnforceSatellite(t *testing.T) {
 }
 
 func TestEnforceMaster(t *testing.T) {
+	stockLists(t) // the TP-Link stop lists (services_stock.go)
 	u := newUnit(t, "241")
 	r := newFakeRun()
 	r.on("/bin/ubus call service list", string(readFixture(t, "ubus-service-list-241.json")), nil)
@@ -378,6 +380,7 @@ func TestNeverTouchesKeep(t *testing.T) {
 }
 
 func TestDryRun(t *testing.T) {
+	stockLists(t) // the TP-Link stop lists (services_stock.go)
 	u := newUnit(t, "205")
 	before := u.read("etc/crontabs/root")
 	r := newFakeRun()
@@ -416,6 +419,7 @@ func TestDryRun(t *testing.T) {
 }
 
 func TestTriggerListFailureIsRetried(t *testing.T) {
+	stockLists(t) // the TP-Link stop lists (services_stock.go)
 	u := newUnit(t, "205")
 	u.setProcs(keepProcs(readProcsFixture(t, "205"), "192.168.0.1"))
 	r := newFakeRun()
@@ -437,6 +441,7 @@ func TestTriggerListFailureIsRetried(t *testing.T) {
 }
 
 func TestKillToleratesExitedProcess(t *testing.T) {
+	stockLists(t) // the TP-Link stop lists (services_stock.go)
 	u := newUnit(t, "205")
 	u.setProcs(map[int][]string{1: {"/sbin/procd"}, 13709: {"acsd2"}})
 	r := newFakeRun()
@@ -460,6 +465,7 @@ func TestKillToleratesExitedProcess(t *testing.T) {
 // A PID from the plan that now belongs to another program (reused, or a
 // zombie with an empty cmdline) is never signalled.
 func TestKillRevalidatesPIDs(t *testing.T) {
+	stockLists(t) // the TP-Link stop lists (services_stock.go)
 	u := newUnit(t, "205")
 	u.setProcs(map[int][]string{1: {"/sbin/procd"}, 100: {"acsd2"}, 101: {"/usr/sbin/radar"}})
 	r := newFakeRun()
@@ -477,6 +483,7 @@ func TestKillRevalidatesPIDs(t *testing.T) {
 // Shell scripts run as "/bin/sh <script>" are matched by the script name;
 // init-script shells and inline shells are not.
 func TestScriptTargets(t *testing.T) {
+	stockLists(t) // the TP-Link stop lists (services_stock.go)
 	u := newUnit(t, "205")
 	u.setProcs(map[int][]string{
 		1:   {"/sbin/procd"},
@@ -505,6 +512,7 @@ func TestScriptTargets(t *testing.T) {
 // A pass cut short before the trigger deletes leaves procd's triggers to be
 // checked again on the next pass.
 func TestCancelledPassKeepsTriggersDirty(t *testing.T) {
+	stockLists(t) // the TP-Link stop lists (services_stock.go)
 	u := newUnit(t, "205")
 	r := newFakeRun()
 	r.on("/bin/ubus call service list", string(readFixture(t, "ubus-service-list-205.json")), nil)
@@ -522,6 +530,7 @@ func TestCancelledPassKeepsTriggersDirty(t *testing.T) {
 // Without an init script, dropbear's procd service is deleted and its
 // session processes are still killed, so the pass converges.
 func TestDropbearWithoutInit(t *testing.T) {
+	stockLists(t) // the TP-Link stop lists (services_stock.go)
 	u := newUnit(t, "241")
 	if err := os.Remove(filepath.Join(u.root, "etc/init.d/dropbear")); err != nil {
 		t.Fatal(err)
@@ -598,6 +607,7 @@ func TestCronClassification(t *testing.T) {
 }
 
 func TestRestore(t *testing.T) {
+	stockLists(t) // the TP-Link stop lists (services_stock.go)
 	ctx := context.Background()
 	u := newUnit(t, "205")
 	orig := u.read("etc/crontabs/root")

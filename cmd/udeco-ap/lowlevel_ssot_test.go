@@ -155,8 +155,9 @@ func TestStateFilesThroughTmp(t *testing.T) {
 	sites := []site{
 		{name: "alive record", path: func(a *agent) string { return a.alivePath() }, mode: 0o600,
 			write: func(a *agent, n int) { a.markAlive(fmt.Sprintf("state-%d", n), false, "") }, logs: "alive record "},
-		{name: "event log", path: func(a *agent) string { return a.events.path }, mode: 0o600,
-			write: func(a *agent, n int) { a.events.add(fmt.Sprintf("event %d", n)) }, logs: "event log "},
+		// the event log is appended to (other processes write it too) and
+		// goes through events.log.tmp only for its trim:
+		// TestEventRingAppendsAndTrimsUnderLock
 		{name: "loop guard", path: func(a *agent) string { return a.loopFilePath() }, mode: 0o600,
 			write: func(a *agent, n int) { a.recordLoopGuard(fmt.Sprintf("eth%d", n), "fdb", false) }, logs: "loop guard: recording "},
 		{name: "inform counters", path: func(a *agent) string { return a.counterPath() }, mode: 0o600,

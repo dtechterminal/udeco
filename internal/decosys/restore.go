@@ -16,7 +16,10 @@ import (
 // agent's ntpd and restarts TP-Link's, puts the TP-Link cron jobs back (the
 // persist_shell.sh line stays), restarts, in reverse stop order, the services that Enforce recorded as stopped (the record lives in
 // /etc/udeco, a ramfs, so it survives an agent restart but not a reboot),
-// replays TP-Link's br-lan QoS and puts TP-Link's reset-button script back.
+// and replays TP-Link's br-lan QoS. The reset-button wrapper stays in place
+// (restoreButton, button.go): TP-Link's own script waits for /tmp/done_boot
+// and would factory-reset with udeco still on flash, so a long hold keeps
+// removing udeco first, hand-back or not.
 //
 // Some things are deliberately not undone, and only a reboot restores them:
 //   - the procd trigger services (wifi, sysmode, guest-*): re-registering them

@@ -71,14 +71,17 @@ func waitTicks(t *testing.T, h *harness, n int) {
 }
 
 // The controller silent for controller_loss_s (900 s, from the last
-// answered inform): the unit is handed back (bcmwifi HandBack, then
+// answered inform) and absent (nothing answers ARP for its address), with
+// controller_loss_action handback: the unit is handed back (bcmwifi HandBack, then
 // decosys Restore) and the agent observes, the reason in the marker. One
 // second less: nothing but the LED, which shows the loss once
 // controllerWindow has passed. The agent started again with the marker
 // (after a reboot too: startGuard) takes over again at the first answered
 // inform.
 func TestControllerLossHandBack(t *testing.T) {
-	h, down := ctlHarness(t, nil)
+	stockOnly(t) // observe, hand-back or stock defaults: not in udeco firmware builds
+	h, down := ctlHarness(t, func(c *Config) { c.ControllerLossAction = lossHandBack })
+	withARP(h, arpingOut(harnessC))
 	h.ctl.queue(adoptReply, provisionReply(testCfg))
 	h.start()
 	eventually(t, "apply", func() bool { return h.rec.index("apply") >= 0 })
@@ -168,13 +171,16 @@ func TestControllerLossNeverWhileAnswered(t *testing.T) {
 }
 
 // The rule itself (controllerLossTick on the worker, at the moment of
-// acting): an inform answered within controllerWindow always stops it,
+// acting; the controller absent, controller_loss_action handback: the
+// reach itself is TestControllerLossReach): an inform answered within
+// controllerWindow always stops it,
 // whatever the silence before; the silence is this run's own, from the
 // later of the last answered inform and this run's boot gate; unknown
 // uptime or a gate not yet open is never silence; controller_loss false,
 // observe mode and jio-mtk never hand back; controller_loss_s never acts
 // under controllerWindow.
 func TestControllerLossRule(t *testing.T) {
+	stockOnly(t) // observe, hand-back or stock defaults: not in udeco firmware builds
 	const up = 100000
 	for _, c := range []struct {
 		name          string
@@ -203,9 +209,11 @@ func TestControllerLossRule(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t, func(cfg *Config, o *options) { cfg.Takeover, cfg.Apply = true, true })
+			h.cfg.ControllerLossAction = lossHandBack
 			if c.mod != nil {
 				c.mod(h.cfg)
 			}
+			withARP(h, arpingOut(harnessC))
 			a := h.a
 			a.sys, a.wifi = h.sys, ctlWifi{h.wifi}
 			a.takeover.Store(!c.observe)

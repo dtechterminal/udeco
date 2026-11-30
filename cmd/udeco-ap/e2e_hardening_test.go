@@ -99,6 +99,9 @@ func TestE2EBootGateAndFence(t *testing.T) {
 	logs = e.logs.all()
 	fence := strings.Index(logs, "UDECO-IN")
 	enforce := strings.Index(logs, "decosys: dry-run: stop awn")
+	if firmwareBuild { // no TP-Link stop lists to mark the first Enforce: the fence is there
+		enforce = len(logs)
+	}
 	if fence < 0 || enforce < 0 || fence > enforce {
 		t.Errorf("fence at %d, first Enforce at %d", fence, enforce)
 	}
@@ -267,9 +270,12 @@ func TestE2ECfgversionHeldOnFailedApply(t *testing.T) {
 // never having taken over; the start after that, a crash loop by count,
 // takes over (the controller answered: no marker, only a backoff).
 func TestE2EForceObserveMarker(t *testing.T) {
+	stockOnly(t) // observe, hand-back or stock defaults: not in udeco firmware builds
 	var slept []time.Duration
 	crashSleep = func(d time.Duration) { slept = append(slept, d) }
 	t.Cleanup(func() { crashSleep = time.Sleep })
+	// nothing answers ARP for the controller (absent: TestCrashLoopReach)
+	stubCrashARP(t, func(ip string) string { return arpingOut(ip) })
 	cfg, _ := u6proSystemCfg(t)
 	var why string
 	loop := func(c *Config, o *options) {

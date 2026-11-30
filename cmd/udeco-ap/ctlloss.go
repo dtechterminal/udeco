@@ -16,24 +16,32 @@ package main
 //     it, LED off and locate win over both (the leds daemon's own
 //     priorities, uplinkled.go). The first answered inform puts "online"
 //     back (a job from the loop goroutine, not the next tick);
-//   - hand-back: with no inform answered for controller_loss_s (900 s by
-//     default, never under controllerWindow) the unit goes back to TP-Link
-//     (bcmwifi HandBack: TP-Link's hostapd and BSSes; dropToObserve:
-//     decosys Restore, which restarts TP-Link's services and removes the
-//     login lock, the inbound fence and the egress firewall) and the agent
-//     observes, the reason in the force-observe marker. Observe mode keeps
-//     informing, and the first answered inform moves the marker aside and
-//     restarts the agent in takeover (releaseObserve), after a reboot too
-//     (the marker is on flash, startGuard).
+//   - with no inform answered for controller_loss_s (900 s by default,
+//     never under controllerWindow) the controller is probed (ctlid.go:
+//     arping and br-lan's FDB). Present, an impostor answering for its
+//     address (a Deco's CFE recovery took the informs while the UCG was
+//     up) or a probe that could not run: the takeover stays, an event per
+//     change of state. Absent: controller_loss_action. lossRescue (the
+//     default) keeps the takeover on last-good (Enforce's PHY repair keeps
+//     running, the LED shows the loss) and asks for the rescue SSH;
+//     lossHandBack hands the unit back to TP-Link (bcmwifi HandBack:
+//     TP-Link's hostapd and BSSes; dropToObserve: decosys Restore, which
+//     restarts TP-Link's services and removes the login lock, the inbound
+//     fence and the egress firewall) and the agent observes, the reason in
+//     the force-observe marker. Observe mode keeps informing, and the first
+//     answered inform moves the marker aside and restarts the agent in
+//     takeover (releaseObserve), after a reboot too (the marker is on
+//     flash, startGuard).
 //
 // The rule that the agent never hands the unit back while it can talk to
 // the controller holds by construction:
 //
-//   - the hand-back's only condition is controllerSilent, false whenever
+//   - the hand-back needs controllerSilent, false whenever
 //     controllerAnswered is (an inform answered within controllerWindow,
 //     this run or an earlier one of this boot), and its window is never
 //     shorter than controllerWindow (controllerLossAfter, and the key's
-//     minimum);
+//     minimum); and it needs the probe to find the controller absent
+//     (controllerReach), and controller_loss_action handback;
 //   - the silence is this run's own (silentFor): it counts from the last
 //     answered inform or from this run's boot gate, whichever is later, on
 //     /proc/uptime (a stepped wall clock cannot fake it), and unknown
@@ -54,7 +62,7 @@ package main
 //
 // controller_loss false keeps the takeover whatever the controller does
 // (the LED still shows it). Deco only: the Garage has its own gateway guard
-// (deploy/jio-start.sh), and both keys are refused on jio-mtk.
+// (deploy/jio-start.sh), and the keys are refused on jio-mtk.
 
 import (
 	"context"
@@ -62,18 +70,13 @@ import (
 	"time"
 )
 
-// wifiHandBack is bcmwifi's hand-back to TP-Link alone (no last-good).
-type wifiHandBack interface {
-	HandBack(ctx context.Context) error
-}
-
 // ctlLED is bcmwifi's controller-loss LED.
 type ctlLED interface {
 	ControllerLost(ctx context.Context, lost bool) error
 }
 
-// controllerLossTick is the hand-back check (worker goroutine, tick, no
-// hold). true: the unit was handed back.
+// controllerLossTick is the controller-loss check (worker goroutine, tick,
+// no hold). true: the unit was handed back.
 func (a *agent) controllerLossTick(ctx context.Context) bool {
 	if !a.cfg.controllerLoss() || !a.takeover.Load() {
 		return false
@@ -83,22 +86,39 @@ func (a *agent) controllerLossTick(ctx context.Context) bool {
 	// is reused): an inform answered meanwhile (loop goroutine) stops it
 	s, lost := a.controllerSilent(w)
 	if !lost {
+		a.worker.ctl.lossNoted = ""
 		return false
 	}
-	why := fmt.Sprintf("controller unreachable: no inform answered for %s (controller_loss_s %d)",
-		s.Round(time.Second), int(w.Seconds()))
-	a.event("controller loss: " + why + ": handing the unit back to TP-Link; the first answered inform brings the takeover back")
-	// Wi-Fi first (nothing to give back when the agent serves none: no
-	// apply yet, or the vendor's radios after a failed one)
-	if hb, ok := a.wifi.(wifiHandBack); ok && a.wifiOwned() {
-		err := a.wifiChange(func() error { return hb.HandBack(ctx) })
-		a.o.col.Invalidate()
-		if err != nil {
-			a.logf("wifi: hand-back to TP-Link: %v (reboot the unit for a clean stock state)", err)
-		}
+	// HARD rule: no hand-back while the controller can be reached. The
+	// silence alone is not enough: an impostor answering ARP for its
+	// address (a Deco's CFE recovery) takes the informs while the UCG is
+	// up (ctlid.go)
+	st, r := a.controllerReach(ctx)
+	silence := fmt.Sprintf("no inform answered for %s (controller_loss_s %d)", s.Round(time.Second), int(w.Seconds()))
+	if st != ctlAbsent {
+		a.noteLoss(st, fmt.Sprintf("controller silent: %s, but %s (ARP replies from %v, pinned MAC in the FDB %v): keeping the takeover, never a hand-back while the controller can be reached",
+			silence, st, r.responders, r.inFDB))
+		return false
 	}
-	a.dropToObserve(ctx, why)
-	return true
+	why := "controller unreachable: " + silence + ", nothing answers ARP for its address"
+	if a.cfg.controllerLossAction() != lossHandBack {
+		a.requestRescue(why)
+		a.noteLoss(st, "controller loss: "+why+": controller_loss_action "+lossRescue+": keeping the takeover on last-good (the PHY repair keeps running, the LED shows the loss), rescue SSH requested; no hand-back")
+		return false
+	}
+	// the hand-back itself (ctlloss_stock.go) is not in udeco firmware
+	// builds, which refuse controller_loss_action handback (fwmode_udecofw.go)
+	return a.lossHandBack(ctx, w, why)
+}
+
+// noteLoss puts a controller-loss state in the event log once per change
+// (worker; the check runs every tick).
+func (a *agent) noteLoss(st ctlState, msg string) {
+	if a.worker.ctl.lossNoted == string(st) {
+		return
+	}
+	a.worker.ctl.lossNoted = string(st)
+	a.event(msg)
 }
 
 // controllerLEDTick shows the controller's reach on the LED (worker

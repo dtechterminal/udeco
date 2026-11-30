@@ -1,0 +1,56 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# udeco firmware: br-lan's DHCP lease for the agent, from a netifd udhcpc
+# (docs/deco/firmware-design.md sections 3.1 and 3.3). A fallback only:
+# the image sets network.lan.proto none (/etc/udeco/uci-defaults, run by
+# /etc/init.d/udeco-defaults), so netifd runs no udhcpc and the agent's
+# own DHCP client (internal/dhcpc, cmd/udeco-ap dhcp_udecofw.go) holds the
+# lease and writes /tmp/udeco/lease.json itself. Should a config still run
+# a netifd udhcpc on lan (proto dhcp), the agent's client waits while it
+# holds br-lan, and this hook keeps the file: /lib/netifd/dhcp.script
+# sources it last with udhcpc's event in $1 and the lease in the
+# environment. For lan it writes the lease as /tmp/udeco/lease.json in
+# internal/discovery's LeaseInfo format ({"ip":[...],"router":[...],
+# "dns":[...],"opt43_hex":"..."}), which the agent's inform URL resolution
+# reads (DHCP option 43, when that udhcpc asks for it and the server sends
+# it, and the lease's DNS servers for "unifi"), and removes it when the
+# lease is gone. Only addresses and hex digits are copied into the file (a
+# server's values are never trusted as JSON). It writes one file in RAM and
+# returns (I1); it is sourced, so it never exits.
+
+udeco_lease_json() { # $1: words; a JSON array of the ones made of digits, dots and one /prefix
+	_udeco_s=
+	for _udeco_w in $1; do
+		case $_udeco_w in '' | *[!0-9./]* | */*/*) continue ;; esac
+		_udeco_s="$_udeco_s${_udeco_s:+,}\"$_udeco_w\""
+	done
+	printf '[%s]' "$_udeco_s"
+}
+
+udeco_lease() {
+	[ "$INTERFACE" = lan ] || return 0
+	_udeco_d=${UDECO_LEASE_DIR:-/tmp/udeco}
+	_udeco_f=$_udeco_d/lease.json
+	case $1 in
+	bound | renew) ;;
+	deconfig | leasefail | nak)
+		rm -f "$_udeco_f"
+		return 0
+		;;
+	*) return 0 ;;
+	esac
+	_udeco_ip=$ip
+	[ -n "$ip" ] && [ -n "$mask" ] && _udeco_ip=$ip/$mask
+	_udeco_o=
+	case ${opt43:-} in '' | *[!0-9A-Fa-f]*) ;; *) _udeco_o=",\"opt43_hex\":\"$opt43\"" ;; esac
+	mkdir -p "$_udeco_d" 2>/dev/null
+	{
+		printf '{"ip":%s,' "$(udeco_lease_json "$_udeco_ip")"
+		printf '"router":%s,' "$(udeco_lease_json "${router:-}")"
+		printf '"dns":%s%s}\n' "$(udeco_lease_json "${dns:-}")" "$_udeco_o"
+	} >"$_udeco_f.tmp" 2>/dev/null && mv -f "$_udeco_f.tmp" "$_udeco_f" 2>/dev/null
+	return 0
+}
+
+udeco_lease "$1"

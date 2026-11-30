@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -132,6 +133,38 @@ func vapNames(r apstate.Radio) []string {
 		out = append(out, v.Iface)
 	}
 	return out
+}
+
+// The link-local fallback ahead of a lease that came after it is not the
+// unit's address (the inform would report it, setLAN hand it to decosys):
+// IP is the first IPv4 that is not link-local, the link-local one only when
+// it is all br-lan has. IPv4s lists them all.
+func TestReadSystemSkipsLinkLocal(t *testing.T) {
+	c, _, _ := newTestCollector(t)
+	for _, tc := range []struct {
+		addrs    []string
+		ip, mask string
+	}{
+		{[]string{"169.254.38.252/16", "192.168.0.232/24"}, "192.168.0.232", "255.255.255.0"},
+		{[]string{"169.254.38.252/16"}, "169.254.38.252", "255.255.0.0"},
+	} {
+		c.ifAddrs = func(string) ([]net.Addr, error) {
+			var out []net.Addr
+			for _, a := range tc.addrs {
+				ip, n, _ := net.ParseCIDR(a)
+				n.IP = ip
+				out = append(out, n)
+			}
+			return out, nil
+		}
+		var s apstate.Snapshot
+		if err := c.ReadSystem(&s); err != nil {
+			t.Fatal(err)
+		}
+		if s.IP != tc.ip || s.Netmask != tc.mask || !reflect.DeepEqual(s.IPv4s, tc.addrs) {
+			t.Errorf("%v: IP %s/%s IPv4s %v", tc.addrs, s.IP, s.Netmask, s.IPv4s)
+		}
+	}
 }
 
 func TestCollectVAPSelection(t *testing.T) {

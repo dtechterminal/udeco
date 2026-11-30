@@ -3,6 +3,7 @@ package decosys
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -30,6 +31,8 @@ type phyUnit struct {
 	m     *Manager
 	clock time.Time
 	base  map[int][]string
+	// uptime is /proc/uptime for each pass ("" none: setProcs clears /proc)
+	uptime string
 }
 
 func newPHYUnit(t *testing.T) *phyUnit {
@@ -52,6 +55,9 @@ func (p *phyUnit) pass(d time.Duration, extra map[int][]string) (cmds []string, 
 	ps := maps.Clone(p.base)
 	maps.Copy(ps, extra)
 	p.u.setProcs(ps)
+	if p.uptime != "" {
+		p.u.write("proc/uptime", p.uptime)
+	}
 	rep, err := p.m.Enforce(context.Background())
 	if err != nil {
 		p.t.Fatal(err)
@@ -159,6 +165,137 @@ func TestPHYWaitsForBootAndEthctl(t *testing.T) {
 	diff(t, cmds, nil)
 	cmds, _ = p.pass(time.Minute, nil)
 	diff(t, cmds, []string{ethctlBin + " eth1 phy-power", ethctlBin + " eth1 phy-power up"})
+}
+
+// The boot chain's hold ends at BootHoldMax of uptime: an rc.d script that
+// never returns (S45firewall sourcing a launcher that never came back, so
+// S84 wanDetection never powered the PHYs up) no longer keeps the repair
+// off. Below it, or with no readable uptime, the boot chain still holds.
+func TestPHYBootHoldExpires(t *testing.T) {
+	boot := map[int][]string{960: {"/bin/sh", "/etc/rc.common", "/etc/rc.d/S45firewall", "boot"}}
+	up := []string{ethctlBin + " eth1 phy-power", ethctlBin + " eth1 phy-power up"}
+	for _, c := range []struct {
+		name, uptime string
+		want         []string
+	}{
+		{"past the give-up", "601.37 1150.20\n", up},
+		{"exactly the give-up", "600.00 1150.20\n", up},
+		{"early boot", "100.00 180.11\n", nil},
+		{"just below", "599.99 1150.20\n", nil},
+		{"unreadable uptime", "", nil},
+		{"garbage uptime", "x y\n", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := newPHYUnit(t)
+			p.uptime = c.uptime
+			p.r.set(ethctlBin+" eth1 phy-power", phyStatusOut("eth1", "down"), nil)
+			var logs []string
+			p.m.o.Logf = func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }
+			both := maps.Clone(boot)
+			maps.Copy(both, smartipDown)
+			p.pass(0, both)
+			cmds, found := p.pass(DefaultPHYSettle, boot)
+			diff(t, cmds, c.want)
+			if (len(found) > 0) != (c.want != nil) {
+				t.Errorf("findings %v", found)
+			}
+			expired := slices.ContainsFunc(logs, func(l string) bool { return strings.Contains(l, "no longer holds") })
+			if expired != (c.want != nil) {
+				t.Errorf("expiry logged %v: %q", expired, logs)
+			}
+		})
+	}
+	// an upgrade in flight still holds, whatever the uptime
+	p := newPHYUnit(t)
+	p.uptime = "5000.00 9000.00\n"
+	p.r.set(ethctlBin+" eth1 phy-power", phyStatusOut("eth1", "down"), nil)
+	p.u.write("tmp/firmware_upgrade_flag", "1")
+	p.pass(0, smartipDown)
+	cmds, _ := p.pass(time.Hour, nil)
+	diff(t, cmds, nil)
+}
+
+// With no smartipd line and no ethctl child, a port without carrier whose
+// PHY ethctl reports powered down (the boot chain's phyLinkDown, never
+// undone) is found by the sweep and powered up after the settle; then not
+// again before PHYRetry. A port that has carrier is never queried.
+func TestPHYSweepWithoutLogLine(t *testing.T) {
+	p := newPHYUnit(t)
+	p.r.set(ethctlBin+" eth1 phy-power", phyStatusOut("eth1", "down"), nil)
+	cmds, _ := p.pass(0, nil) // swept: a candidate, settling
+	diff(t, cmds, nil)
+	cmds, _ = p.pass(29*time.Second, nil)
+	diff(t, cmds, nil)
+	cmds, found := p.pass(time.Second, nil)
+	diff(t, cmds, []string{ethctlBin + " eth1 phy-power", ethctlBin + " eth1 phy-power up"})
+	if len(found) != 1 || !found[0].Fixed || !strings.Contains(found[0].Detail, "sweep") {
+		t.Errorf("findings %v", found)
+	}
+	// still down (the fake says so): the next sweep comes PHYRetry after
+	// the last one, and the power-up waits for its settle
+	cmds, _ = p.pass(4*time.Minute, nil)
+	diff(t, cmds, nil)
+	cmds, _ = p.pass(time.Minute, nil) // 5 min after the last sweep
+	diff(t, cmds, nil)
+	cmds, _ = p.pass(DefaultPHYSettle, nil)
+	diff(t, cmds, []string{ethctlBin + " eth1 phy-power", ethctlBin + " eth1 phy-power up"})
+}
+
+// The sweep leaves alone: a port in the loop guard's record, a PHY ethctl
+// reports powered up (no cable; read at most once per PHYRetry) or whose
+// state it cannot read, and every port while any ethctl phy-power runs or
+// the boot chain holds.
+func TestPHYSweepLeavesAlone(t *testing.T) {
+	t.Run("loop guard", func(t *testing.T) {
+		p := newPHYUnit(t)
+		p.m.o.LoopGuardFile = "/tmp/udeco/loopguard"
+		p.u.write("tmp/udeco/loopguard", "eth1 lldp\n")
+		p.r.set(ethctlBin+" eth1 phy-power", phyStatusOut("eth1", "down"), nil)
+		for range 4 {
+			cmds, _ := p.pass(10*time.Minute, nil)
+			diff(t, cmds, nil)
+		}
+	})
+	for _, c := range []struct {
+		name string
+		out  string
+		err  error
+	}{
+		{"powered up", phyStatusOut("eth1", "up"), nil},
+		{"unreadable", "", errors.New("exit status 1")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := newPHYUnit(t)
+			p.r.set(ethctlBin+" eth1 phy-power", c.out, c.err)
+			p.pass(0, nil)
+			cmds, _ := p.pass(DefaultPHYSettle, nil)
+			diff(t, cmds, []string{ethctlBin + " eth1 phy-power"})
+			for range 4 { // 4 min: no new sweep yet
+				cmds, _ = p.pass(time.Minute, nil)
+				diff(t, cmds, nil)
+			}
+			cmds, _ = p.pass(30*time.Second, nil) // swept again
+			diff(t, cmds, nil)
+			cmds, _ = p.pass(DefaultPHYSettle, nil)
+			diff(t, cmds, []string{ethctlBin + " eth1 phy-power"})
+		})
+	}
+	t.Run("ethctl running or boot", func(t *testing.T) {
+		p := newPHYUnit(t)
+		p.uptime = "200.00 300.00\n"
+		p.r.set(ethctlBin+" eth1 phy-power", phyStatusOut("eth1", "down"), nil)
+		other := map[int][]string{961: {"/sbin/ethctl", "eth0", "phy-power"}}
+		boot := map[int][]string{960: {"/bin/sh", "/etc/rc.common", "/etc/rc.d/S45firewall", "boot"}}
+		for _, extra := range []map[int][]string{other, other, boot, boot} {
+			cmds, _ := p.pass(time.Minute, extra)
+			diff(t, cmds, nil)
+		}
+		// both gone: swept now, powered up after the settle
+		cmds, _ := p.pass(time.Minute, nil)
+		diff(t, cmds, nil)
+		cmds, _ = p.pass(DefaultPHYSettle, nil)
+		diff(t, cmds, []string{ethctlBin + " eth1 phy-power", ethctlBin + " eth1 phy-power up"})
+	})
 }
 
 // An unreadable PHY state falls back to the carrier; a failed power-up is

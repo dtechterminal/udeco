@@ -1,0 +1,26 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# udeco firmware: the boot watchdog, /usr/sbin/udeco-rescue (deploy/rescue.sh
+# for the rootfs: tools/deco-fw/gen-rescue.sh), as its own procd instance
+# (docs/deco/firmware-design.md section 7). It needs nothing of the agent.
+#
+# START 13, right after phy_restore (S12) and well before anything that
+# could stall the boot: a watchdog that started after the stall would never
+# see it. It leaves TP-Link's boot alone until /tmp/done_boot or 600 s of
+# uptime, and opens the key-only rescue when the boot stalls (no
+# /tmp/done_boot at 300 s) or the agent's heartbeat goes silent. start
+# returns at once (I1).
+
+START=13
+USE_PROCD=1
+
+PROG=/usr/sbin/udeco-rescue
+
+start_service() {
+	[ -f "$PROG" ] || return 0
+	procd_open_instance watch
+	procd_set_param command /bin/sh "$PROG" watch
+	procd_set_param respawn 3600 5 0
+	procd_close_instance
+}

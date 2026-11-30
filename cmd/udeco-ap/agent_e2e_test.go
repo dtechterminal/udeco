@@ -786,6 +786,7 @@ func (e *e2e) checkNoSecrets(secrets []string) {
 // only read: every command the agent ran is a getter, and no decosys or
 // bcmwifi handle exists.
 func TestE2EObserve(t *testing.T) {
+	stockOnly(t) // observe, hand-back or stock defaults: not in udeco firmware builds
 	cfg, secrets := u6proSystemCfg(t)
 	e := newE2E(t, cfg, false)
 	e.unit.spec = newSpecFake() // would answer a scan, were one run
@@ -861,6 +862,9 @@ func TestE2ETakeoverDryRun(t *testing.T) {
 		"decosys: dry-run: /usr/sbin/iptables -w -N UDECO-OUT", // egress chain (egress=true)
 		"decosys: TP-Link services stopped",
 	} {
+		if firmwareBuild && strings.Contains(want, "stop awn") {
+			continue // udeco firmware has no TP-Link stop lists (services_udecofw.go)
+		}
 		if !strings.Contains(logs, want) {
 			t.Errorf("log lacks %q", want)
 		}
