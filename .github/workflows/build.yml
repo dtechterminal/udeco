@@ -340,28 +340,29 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -eu
-          mkdir release firmware
+          # fwrelease, not firmware: the checkout has firmware/ (the image's inputs)
+          mkdir release fwrelease
           for dir in artifacts/firmware-*/; do
             for f in "$dir"*; do
-              [ "${f##*/}" = SHA256SUMS ] || cp "$f" firmware/
+              [ "${f##*/}" = SHA256SUMS ] || cp "$f" fwrelease/
             done
           done
           for f in "udeco-fw-deco-x20-$TAG.bin" udeco-ap-deco-x20-armv7.gz; do
             m=${f%.*}.manifest.json
             for want in "$f" "$m" "$m.sig"; do
-              [ -f "firmware/$want" ] || { echo "::error::the firmware job made no $want"; exit 1; }
+              [ -f "fwrelease/$want" ] || { echo "::error::the firmware job made no $want"; exit 1; }
             done
           done
-          for f in firmware/udeco-ap-*; do
+          for f in fwrelease/udeco-ap-*; do
             [ -e "$f" ] && mv "$f" release/
           done
           if [ "$FW_REPO" = "$GITHUB_REPOSITORY" ]; then
-            mv firmware/* release/
+            mv fwrelease/* release/
           elif [ -z "$FW_TOKEN" ]; then
             echo "::error::FIRMWARE_RELEASE_REPO is $FW_REPO, and the secret FIRMWARE_RELEASE_TOKEN to publish there is not set"
             exit 1
           else
-            (cd firmware && sha256sum * >SHA256SUMS && cat SHA256SUMS)
+            (cd fwrelease && sha256sum * >SHA256SUMS && cat SHA256SUMS)
           fi
           for dir in artifacts/udeco-ap-*/; do
             device=$(basename "$dir"); device=${device#udeco-ap-}
@@ -403,4 +404,4 @@ jobs:
           if ! gh release view "$TAG" --repo "$FW_REPO" >/dev/null 2>&1; then
             gh release create "$TAG" --repo "$FW_REPO" $pre --title "udeco $TAG" --notes-file "$RUNNER_TEMP/notes.md"
           fi
-          gh release upload "$TAG" firmware/* --repo "$FW_REPO" --clobber
+          gh release upload "$TAG" fwrelease/* --repo "$FW_REPO" --clobber
