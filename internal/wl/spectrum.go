@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os/exec"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -160,7 +159,7 @@ type SpectrumDiag struct {
 	Channels      []ChannelStat
 	Unmeasured    []int         // channels a call left ZERO in this band (no row; the next band tries them again)
 	Passive       []int         // passive (DFS) channels of the band, from `wl chan_info`
-	Unheard       []int         // passive channels whose record no call refreshed: unmeasured for this band only
+	Unheard       []int         // channels whose record no call refreshed (STALE after retry): unmeasured for this band only
 	Omitted       map[int][]int // width -> lowest channels of blocks left out (unmeasured parts)
 	BSS           []apstate.BSS // merged neighbours, own BSSIDs left out
 	Clients       int           // start set size (associated >= ClientMinAge)
@@ -276,11 +275,12 @@ func (e *incompleteError) Is(target error) bool { return target == ErrIncomplete
 // (§3.4) and the rows (§4-§6). A guard runs before every `wl scan`: ctx,
 // Budget, client drop (§8.2: an active start-set client gone right after an
 // off-channel call, or more than MaxChurn background drops) and
-// SpectrumRequest.Guard; an abort returns ErrScanAborted. A channel a
-// requested row needs that is still STALE after its retry ends the band
-// early with ErrIncomplete, unless it is passive (DFS, `wl chan_info`): such
-// a channel is unheard, unmeasured for this band only, and the band goes
-// on. Passive channels get PassiveDwell; every call is `-t passive`. `wl scanabort` is sent only when a `wl scan` of
+// SpectrumRequest.Guard; an abort returns ErrScanAborted. A channel still
+// STALE after its retry is unheard: unmeasured for this band only (no row,
+// nor any block containing it), and the band goes on; ErrIncomplete is left
+// for a home control channel without MinHome samples. Passive (DFS, `wl
+// chan_info`) channels get PassiveDwell; every call is `-t passive`. `wl
+// scanabort` is sent only when a `wl scan` of
 // ours may still be running (an error or cancel mid-call), never after the
 // band stopped between calls, and never after "Busy" (that scan is
 // acsd2's). On failure the previous table stays
@@ -544,7 +544,7 @@ type bandRun struct {
 	home        chanspec
 	ctl         int          // home control channel c_h
 	passive     map[int]bool // passive (DFS) channels: longer dwell; STALE after retry = unheard
-	unheard     map[int]bool // passive channels left unmeasured in this band
+	unheard     map[int]bool // channels no call refreshed (STALE after retry): unmeasured in this band
 	zeroed      map[int]bool // channels a call left ZERO in this band: unmeasured, skipped in later passes
 	nhome       float64
 	own         map[string]bool
@@ -971,7 +971,7 @@ func (b *bandRun) scan(ctx context.Context) (err error) {
 			b.s.sweep = true
 			b.s.mu.Unlock()
 			b.diag.Fallback, b.mode = reason, ModeSweep
-			b.acc, b.homeRecs = map[int]*chanAcc{}, nil
+			b.acc, b.homeRecs, b.unheard = map[int]*chanAcc{}, nil, map[int]bool{}
 		}
 	}
 	b.diag.Mode = b.mode
@@ -1359,16 +1359,24 @@ func (b *bandRun) dwell(ch int) time.Duration {
 	return b.plan.Dwell
 }
 
-// unheardAfterRetry turns a passive channel's STALE after its retry into
-// classUnheard: a DFS channel whose chanim record our passive call did not
-// rewrite (.205 under IN, 2026-11-19: 56 kept cca_obss 1, glitch 0 across
-// both calls) is not measured, and it stops nothing else. Its blocks get no
-// row in this band, like UNII-3; the next band tries it again.
+// unheardAfterRetry turns a channel's STALE after its retry into
+// classUnheard: a channel whose chanim record our call did not rewrite is
+// not measured, and it stops nothing else. Its blocks get no row in this
+// band; the next band tries it again. First for passive (DFS) channels (.205
+// under IN, 2026-11-19: 56 kept cca_obss 1, glitch 0 across both calls),
+// since 2026-12-01 for every channel: on Bedroom (home 48) 153 was fresh in
+// pass 1 and STALE in pass 2 and its retry, and that one channel threw away
+// the whole 5 GHz table (ErrIncomplete). The §3.3 fallback trigger still
+// sees an active channel's STALE (chunked).
 func (b *bandRun) unheardAfterRetry(ch int, cls recordClass) recordClass {
-	if cls != classStale || !b.passive[ch] {
+	if cls != classStale {
 		return cls
 	}
-	b.note("passive channel %d not refreshed after its retry: unmeasured in this band", ch)
+	if b.passive[ch] {
+		b.note("passive channel %d not refreshed after its retry: unmeasured in this band", ch)
+	} else {
+		b.note("channel %d not refreshed after its retry: unmeasured in this band", ch)
+	}
 	return classUnheard
 }
 
@@ -1417,49 +1425,19 @@ func (b *bandRun) chunked(ctx context.Context) (reason string, err error) {
 			if err != nil || fb != "" {
 				return fb, err
 			}
-			cls = b.unheardAfterRetry(ch, cls)
+			if b.passive[ch] {
+				cls = b.unheardAfterRetry(ch, cls)
+			}
+			// the §3.3 trigger sees an active channel's STALE as it is:
+			// two of them first in pass 1 mean -c does not refresh chanim
 			final[ch] = cls
-			b.record(ch, cls, r)
 			if fb := trigger(); fb != "" {
 				return fb, nil
 			}
-			if err := b.stopIfMissing(pass, order, final); err != nil {
-				return "", err
-			}
+			b.record(ch, b.unheardAfterRetry(ch, cls), r)
 		}
 	}
 	return "", nil
-}
-
-// stopIfMissing ends the band early (no further calls, no scanabort: no
-// call is running) once a channel a requested row needs is STALE after its
-// retry: that row can no longer be built and the band would fail anyway
-// with ErrIncomplete. In pass 1 it waits until the §3.3 fallback trigger is
-// decided, since the sweep would measure the channel again.
-func (b *bandRun) stopIfMissing(pass int, order []int, final map[int]recordClass) error {
-	if pass == 1 {
-		if decided, fire, _ := staleTrigger(order, b.ctl, final); !decided || fire {
-			return nil
-		}
-	}
-	for _, ch := range order {
-		if final[ch] != classStale {
-			continue
-		}
-		for _, w := range b.diag.Widths {
-			var need []int
-			for _, bl := range blocksFor(b.specs, b.band, w) {
-				if slices.Contains(bl.Parts, ch) && !slices.ContainsFunc(bl.Parts, b.unmeasured) {
-					need = append(need, bl.Parts[0])
-				}
-			}
-			if len(need) > 0 {
-				b.note("channel %d still stale after its retry in pass %d: band stopped early", ch, pass)
-				return &incompleteError{width: w, blocks: need}
-			}
-		}
-	}
-	return nil
 }
 
 // staleTrigger evaluates the §3.3 fallback trigger on pass 1's final

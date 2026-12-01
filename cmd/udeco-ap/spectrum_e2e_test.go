@@ -37,7 +37,7 @@ type specFake struct {
 	scans  []string // "wl1 36", in order
 	aborts int
 	hold   func(radio string) // called (unlocked) before a scan is served
-	frozen map[string]int     // radio -> a channel whose record no scan refreshes
+	frozen map[string]int     // radio -> a channel whose record no scan refreshes (the home one: no rewrites)
 }
 
 type specRadio struct {
@@ -113,7 +113,11 @@ func (f *specFake) serve(args []string) (out []byte, err error, ok bool) {
 			} else if _, ok := r.glitch[ch]; !ok {
 				r.glitch[ch] = 100 // one record, never rewritten (STALE)
 			}
-			r.glitch[r.home] = 300 + r.n
+			if fc, ok := f.frozen[name]; !ok || fc != r.home {
+				r.glitch[r.home] = 300 + r.n
+			} else if _, ok := r.glitch[r.home]; !ok {
+				r.glitch[r.home] = 300 // no home rewrites: home missing (MinHome)
+			}
 		}
 		r.pending = ch
 		return nil, nil, true
@@ -514,7 +518,9 @@ func TestE2EQuickScanEvent(t *testing.T) {
 }
 
 // TestE2ESpectrumScanPartial: a manual spectrum-scan whose 5 GHz band fails
-// (a non-passive channel, 48, never refreshed: ErrIncomplete) still reports
+// (its home control channel, 44, never rewritten: fewer than MinHome
+// samples, ErrIncomplete; until 2026-12-01 any channel never refreshed
+// failed the band, now that only drops the channel's rows) still reports
 // and stores the 2.4 GHz result. As on the real AP (one ubntquickscan per
 // radio, rftable reset to {} first), the failed radio keeps no table and
 // sends no event; it reports spectrum_scanning_abnormal; the other radio's
@@ -523,7 +529,7 @@ func TestE2ESpectrumScanPartial(t *testing.T) {
 	cfg, _ := u6proSystemCfg(t)
 	e := newE2E(t, cfg, true, func(c *Config, o *options) { o.spectrumPlan = fastPlan() })
 	sf := newSpecFake()
-	sf.frozen = map[string]int{"wl1": 48}
+	sf.frozen = map[string]int{"wl1": 44}
 	e.unit.spec = sf
 	e.ctl.reply = func(in e2eInform) string {
 		if in.payload["inform_as_notif"] == true {

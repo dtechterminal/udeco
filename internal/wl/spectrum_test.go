@@ -656,7 +656,7 @@ func TestMeasureSpectrumStaleRetry(t *testing.T) {
 	}{
 		{"fresh on the re-read", 1, false, nil},
 		{"fresh on the retry", 2, true, nil},
-		{"stale after retry", 3, true, ErrIncomplete},
+		{"stale after retry", 3, true, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -706,15 +706,19 @@ func TestMeasureSpectrumStaleRetry(t *testing.T) {
 			if r.clk.slept(100*time.Millisecond) == 0 {
 				t.Error("no 100 ms re-read")
 			}
-			if tc.err != nil {
-				// still STALE after its retry: the 20 MHz row for 3 can no
-				// longer be built, so pass 2 is not run (12 calls, not 23)
-				// and, with no call running, no scanabort is sent
-				if n := len(res.Diag.Calls); n != 12 || r.count("scanabort") != 0 {
-					t.Errorf("%d calls, %d scanabort after the early stop", n, r.count("scanabort"))
+			if tc.stale == 3 {
+				// still STALE after its retry: unheard, unmeasured for
+				// this band only. The band goes on without its rows (until
+				// 2026-12-01 it stopped with ErrIncomplete); pass 2 skips 3
+				// (12 calls in pass 1, 10 in pass 2)
+				if st := channelStat(res.Diag, 3); st.Class != ClassUnmeasured || !reflect.DeepEqual(res.Diag.Unheard, []int{3}) {
+					t.Errorf("ch3 %+v, unheard %v", st, res.Diag.Unheard)
 				}
-				if !strings.Contains(err.Error(), "[3]") {
-					t.Errorf("err %v does not name block 3", err)
+				if n := len(res.Diag.Calls); n != 22 || r.count("scanabort") != 0 {
+					t.Errorf("%d calls, %d scanabort", n, r.count("scanabort"))
+				}
+				if chans, _, _ := rowsSummary(res.Rows[20]); slices.Contains(chans, 3) || len(chans) != 10 || res.Status.Abnormal {
+					t.Errorf("rows %v, abnormal %v", chans, res.Status.Abnormal)
 				}
 			} else if st := channelStat(res.Diag, 3); st.Class != ClassMeasured {
 				t.Errorf("ch3 %+v", st)
@@ -796,7 +800,8 @@ func TestMeasureSpectrumHexRejectedFallsBack(t *testing.T) {
 
 // TestMeasureSpectrumStaleRecordIsMissing: chanim never changes, neither
 // for -c nor for the sweep. Retry, switch to the sweep, never rows built
-// from the unchanged records; the old table stays.
+// from the unchanged records (every channel unheard: no row to send); the
+// old table stays.
 func TestMeasureSpectrumStaleRecordIsMissing(t *testing.T) {
 	r := synthReplay("ng", nil)
 	r.onScan = func(r *replay, ch, occ int) error { return nil }
@@ -806,7 +811,7 @@ func TestMeasureSpectrumStaleRecordIsMissing(t *testing.T) {
 	oldTime := r.clk.Now().Add(-time.Hour)
 	s.rows, s.tableTime = old, oldTime
 	res, err := s.Run(context.Background(), SpectrumRequest{SkipGate: true})
-	if !errors.Is(err, ErrIncomplete) || res.Rows != nil {
+	if !errors.Is(err, ErrNoRows) || res.Rows != nil {
 		t.Fatalf("err %v rows %v", err, res.Rows)
 	}
 	if n := r.count("scanabort"); n != 0 {

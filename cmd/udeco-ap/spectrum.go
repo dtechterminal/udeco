@@ -240,7 +240,7 @@ func (a *agent) spectrumBand(ctx context.Context, band string, req wl.SpectrumRe
 		extra += "; " + strings.Join(d.Notes, "; ")
 	}
 	if len(d.Unheard) > 0 {
-		extra += fmt.Sprintf(", passive channels not heard %v", d.Unheard)
+		extra += fmt.Sprintf(", not refreshed after retry %v", d.Unheard)
 	}
 	switch {
 	case err == nil:

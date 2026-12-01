@@ -39,7 +39,10 @@ How sure each feature is:
   measure those channels (149-165, DFS), so each Deco's 5 GHz Environment
   scan lost a different set of them for good: Bedroom showed 161 but none
   of 149-157. An empty reading now drops the channel from that one scan
-  only, and the next scan measures it again.
+  only, and the next scan measures it again. A channel whose reading did
+  not update in the second pass (153 on Bedroom) used to throw away the
+  whole 5 GHz scan; now it only loses its own row for that scan, as DFS
+  channels already did.
 
 ## v0.3.10 (2026-12-01)
 

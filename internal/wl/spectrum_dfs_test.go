@@ -210,10 +210,11 @@ func TestDFSMeasuredWithLongerDwell(t *testing.T) {
 	}
 }
 
-// TestDFSNonPassiveStaleStillMissing: the rule is for passive channels
-// only. A STALE non-passive channel (44 here) still makes its rows fail the
-// band, as §3.2 says.
-func TestDFSNonPassiveStaleStillMissing(t *testing.T) {
+// TestNonPassiveStaleIsUnheard: since 2026-12-01 the rule is for every
+// channel. A non-passive channel STALE after its retry (44 here; 153 on
+// Bedroom) loses its rows for this band, and the band is sent without them;
+// it used to fail the band and keep the old table.
+func TestNonPassiveStaleIsUnheard(t *testing.T) {
 	r := dfsReplay(t, nil, true)
 	inner := r.onScan
 	r.onScan = func(r *replay, ch, occ int) error {
@@ -224,11 +225,14 @@ func TestDFSNonPassiveStaleStillMissing(t *testing.T) {
 	}
 	c := newSpecCollector(t, r)
 	res, err := spectrumOf(t, c, "na").Run(context.Background(), SpectrumRequest{Widths: []int{20}, SkipGate: true})
-	if err == nil || !strings.Contains(err.Error(), "[44]") || res.Rows != nil {
-		t.Fatalf("err %v rows %v", err, res.Rows)
+	if err != nil {
+		t.Fatalf("%v; notes %v", err, res.Diag.Notes)
 	}
-	if !res.Status.Abnormal {
-		t.Error("abnormal not set")
+	if chans, _, _ := rowsSummary(res.Rows[20]); !reflect.DeepEqual(chans, []int{36, 40, 48, 52, 56, 60, 64}) {
+		t.Errorf("na/20 rows %v", chans)
+	}
+	if !reflect.DeepEqual(res.Diag.Unheard, []int{44}) || res.Status.Abnormal {
+		t.Errorf("unheard %v, abnormal %v", res.Diag.Unheard, res.Status.Abnormal)
 	}
 }
 
