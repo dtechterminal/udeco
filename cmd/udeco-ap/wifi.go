@@ -384,7 +384,7 @@ func (a *agent) provision(ctx context.Context, pv provision) {
 	a.setBlocked(ctx, pv.blocked) // stored first, so the plan folds it in
 	p, err := a.wifi.Plan(ctx, d)
 	if err != nil {
-		a.logf("wifi: plan for system_cfg %s: %v (nothing changed)", pv.hash, err)
+		a.event(fmt.Sprintf("wifi: plan for system_cfg %s: %v (nothing changed)", pv.hash, err))
 		a.cfgDone(pv, false)
 		return
 	}
@@ -527,7 +527,7 @@ func (a *agent) wifiFailed(ctx context.Context, op string, err error) {
 		a.dropToObserve(ctx, fmt.Sprintf("%s: %v (no inform answered for %s, the controller absent)", op, err, a.reachWindow()))
 		return
 	}
-	a.logf("wifi: %s failed and Wi-Fi was rolled back to last-good (the agent still owns it): %v", op, err)
+	a.event(fmt.Sprintf("wifi: %s failed and Wi-Fi was rolled back to last-good (the agent still owns it): %v", op, err))
 }
 
 // wifiOwned reports whether the agent's hostapd confs exist: bcmwifi

@@ -34,5 +34,9 @@ start_service() {
 		procd_append_param command -config "$IMAGE_CONF"
 	fi
 	procd_set_param respawn 3600 5 0
+	# a Go panic's trace goes to stderr: give it to logd (logread), not
+	# /dev/null. The agent itself logs to syslog (it turns "log": "stderr"
+	# into syslog here: cmd/udeco-ap fwmode_udecofw.go firmwareConfig)
+	procd_set_param stderr 1
 	procd_close_instance
 }

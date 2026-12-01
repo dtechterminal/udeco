@@ -63,6 +63,15 @@ func firmwareConfig(c *Config) []string {
 		c.ControllerLossAction = lossRescue
 		notes = append(notes, "controller_loss_action "+lossHandBack+": not in udeco firmware (no TP-Link to hand back to): "+lossRescue)
 	}
+	if c.Log == logStderr {
+		// procd gives the agent's stdout and stderr to /dev/null unless
+		// the instance asks for them, so a log there is lost: three units
+		// carried "stderr" over from the stock deployment (whose launcher
+		// kept it) and logged nothing at all. The init script now passes
+		// stderr to logd for a crash's trace; the log itself goes to syslog.
+		c.Log = logSyslog
+		notes = append(notes, "log: "+logStderr+" goes nowhere under procd on udeco firmware: "+logSyslog)
+	}
 	if c.LoginLock == nil || *c.LoginLock {
 		off := false
 		c.LoginLock = &off

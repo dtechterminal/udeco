@@ -809,3 +809,35 @@ func TestRescueKeysFromEveryFile(t *testing.T) {
 		t.Errorf("after the config's keys went: %d keys, listening %v; want the image's 1", n, srv.Addr())
 	}
 }
+
+// The rescue event's listener state: keys loaded while the port is still
+// held (by the boot watchdog's own rescue server) is not "no key".
+func TestRescueListeningWhilePortBusy(t *testing.T) {
+	d := t.TempDir()
+	keys := filepath.Join(d, "keys")
+	_, k := ownerKey(t)
+	os.WriteFile(keys, k, 0o600)
+	busy, err := net.Listen("tcp", "127.0.0.1:0") // the watchdog's server
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	srv := &device.RescueSSH{Listen: busy.Addr().String(), HostKey: filepath.Join(d, device.SSHHostKeyFile), Logf: t.Logf}
+	defer srv.Close()
+	var rk rescueKeysRead
+	var noted string
+	var events []string
+	serveRescueKeys(srv, []string{keys}, &rk, &noted, func(m string) { events = append(events, m) }, t.Logf)
+	if srv.Addr() != nil {
+		t.Fatal("listening on a busy port")
+	}
+	a := &agent{}
+	a.rescue.srv = srv
+	if s := a.rescueListening(); !strings.Contains(s, "1 key(s) loaded") || strings.Contains(s, "no key") {
+		t.Errorf("rescueListening = %q, want keys loaded, not 'no key'", s)
+	}
+	a.rescue.srv = nil
+	if s := a.rescueListening(); !strings.HasPrefix(s, "not listening: no key in") {
+		t.Errorf("without a server: %q", s)
+	}
+}

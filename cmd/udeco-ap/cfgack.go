@@ -11,7 +11,12 @@ package main
 // after the plan was logged. After a failed apply the previous cfgversion
 // stays, so the controller provisions again. A system_cfg that failed is
 // retried once more when the controller sends it again ("force provision",
-// or its own resend); bcmwifi.ForgetFailed lets that retry through.
+// or its own resend), and by the agent itself after cfgRetryDelays
+// (retryFailedCfg) while it is still the saved one: a failure that does
+// not repeat (seen once on a unit right after adoption, its channel left
+// as it was until the agent restarted) must not leave the controller's
+// Wi-Fi off the unit for good. bcmwifi.ForgetFailed lets each retry
+// through. Each failure is an event, with when the next retry comes.
 
 import (
 	"context"
@@ -19,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/dtechterminal/udeco/internal/device"
 	"github.com/dtechterminal/udeco/internal/translate"
@@ -39,12 +45,51 @@ type cfgTrack struct {
 	hash    [sha256.Size]byte
 	state   cfgState
 	retried [sha256.Size]byte // the failed system_cfg retried once already
+	// the failures of one system_cfg in a row (retryFailedCfg)
+	failSum [sha256.Size]byte
+	fails   int
+	failAt  time.Time
+}
+
+// cfgRetryDelays are the waits before the agent retries a system_cfg that
+// failed, by the number of failures so far; the last one repeats.
+var cfgRetryDelays = []time.Duration{5 * time.Minute, 15 * time.Minute, 30 * time.Minute, 60 * time.Minute}
+
+func cfgRetryDelay(fails int) time.Duration {
+	return cfgRetryDelays[min(max(fails, 1), len(cfgRetryDelays))-1]
 }
 
 func (t *cfgTrack) set(h [sha256.Size]byte, st cfgState) {
 	t.mu.Lock()
 	t.hash, t.state = h, st
+	if st == cfgOK || h != t.failSum {
+		t.failSum, t.fails = [sha256.Size]byte{}, 0
+	}
 	t.mu.Unlock()
+}
+
+// failed records a failure of h at now; it returns the failures of h in a
+// row so far.
+func (t *cfgTrack) failed(h [sha256.Size]byte, now time.Time) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.failSum != h {
+		t.failSum, t.fails = h, 0
+	}
+	t.fails++
+	t.failAt = now
+	t.hash, t.state = h, cfgFailed
+	return t.fails
+}
+
+// retryDue reports whether h failed last and its retry is due at now.
+func (t *cfgTrack) retryDue(h [sha256.Size]byte, now time.Time) (fails int, due bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.hash != h || t.state != cfgFailed || t.failSum != h {
+		return t.fails, false
+	}
+	return t.fails, now.Sub(t.failAt) >= cfgRetryDelay(t.fails)
 }
 
 func (t *cfgTrack) get(h [sha256.Size]byte) cfgState {
@@ -66,8 +111,12 @@ func (a *agent) newProvision(why string, b []byte, h [sha256.Size]byte) provisio
 // cfgversion.
 func (a *agent) cfgDone(pv provision, ok bool) {
 	if !ok {
-		a.cfgs.set(pv.sum, cfgFailed)
+		n := a.cfgs.failed(pv.sum, a.o.now())
 		a.logf("cfgversion %s not acknowledged: the controller keeps provisioning until a system_cfg is live", pv.cfgVersion)
+		if a.takeover.Load() {
+			a.event(fmt.Sprintf("wifi: system_cfg %s (cfgversion %s) is not live (failure %d in a row; the error is in the log): retried in %s unless a new one comes",
+				pv.hash, pv.cfgVersion, n, cfgRetryDelay(n)))
+		}
 		return
 	}
 	a.cfgs.set(pv.sum, cfgOK)
@@ -142,6 +191,34 @@ func (a *agent) onReply(o device.Outcome) {
 			a.provision(ctx, pv)
 		})
 	}
+}
+
+// retryFailedCfg retries the saved system_cfg when it is the one that
+// failed last and its backoff (cfgRetryDelay) has run out (loop goroutine,
+// after each inform): the controller need not send it again.
+func (a *agent) retryFailedCfg() {
+	if !a.x.S.Adopted || !a.takeover.Load() {
+		return
+	}
+	b, err := os.ReadFile(a.sysCfgPath)
+	if err != nil || len(b) == 0 {
+		return
+	}
+	h := sha256.Sum256(b)
+	if h != a.cfgHash {
+		return // a new one: provisionIfNew handles it
+	}
+	n, due := a.cfgs.retryDue(h, a.o.now())
+	if !due {
+		return
+	}
+	pv := a.newProvision(fmt.Sprintf("retry after %d failure(s)", n), b, h)
+	a.cfgs.set(h, cfgPending)
+	a.logf("wifi: system_cfg %s failed %d time(s): retrying it after %s", pv.hash, n, cfgRetryDelay(n))
+	a.submit("retry "+pv.hash, func(ctx context.Context) {
+		a.wifi.ForgetFailed()
+		a.provision(ctx, pv)
+	})
 }
 
 // sshCreds is what ssh-adopt checks: before adoption any password (the

@@ -1071,6 +1071,7 @@ func (a *agent) loop(ctx context.Context) {
 			a.refreshCreds()
 		}
 		a.onReply(next)
+		a.retryFailedCfg()     // a failed system_cfg, after its backoff (cfgack.go)
 		a.lockEval(ctx, false) // the login lock follows the decision (loginlock.go)
 		a.expireGuests(time.Now())
 		if a.rebootReq {

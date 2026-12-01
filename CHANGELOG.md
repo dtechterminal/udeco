@@ -15,6 +15,25 @@ How sure each feature is:
 
 ## Unreleased
 
+Three bugs found on the units after v0.3.9, fixed:
+
+- **udeco firmware logged nothing.** A config carried over from the stock
+  deployment with `"log": "stderr"` sent the agent's log to `/dev/null`:
+  procd gives a service's output nowhere unless asked. On udeco firmware
+  the log now always goes to syslog (`logread`), and the init script hands
+  stderr to logd so a crash's trace is kept too.
+- **A failed Wi-Fi apply could stay unnoticed for good.** On Ankur's Room a
+  channel change right after adoption failed once; the agent rolled back
+  to its last working Wi-Fi and refused that same config until the
+  controller sent a different one, so the 2.4 GHz radio stayed on channel 1
+  (set: 11) for 25 minutes, with no event, until the agent restarted. Now
+  each failure is an event (with its error), and the agent retries the
+  saved config by itself after 5, 15, 30 and then every 60 minutes. The
+  root cause of that first failure was not recorded (the log went to
+  `/dev/null`) and did not happen again in a repeat on Bedroom.
+- **The rescue SSH event blamed missing keys** when its keys were loaded
+  and the port was still held by the boot watchdog's own rescue server.
+
 ## v0.3.9 (2026-12-01)
 
 **The first udeco firmware release.** `udeco-fw-deco-x20-v0.3.9.bin`

@@ -259,8 +259,11 @@ again. Only with no inform answered for the whole window does that mean Wi-Fi is
 `decosys.Restore`, mode -> observe, persistent marker `/tp_data/udeco/force-observe` (§3.7; `Restore` also
 puts TP-Link's reset-button handler and QoS back and removes the inbound fence), loud log and event; the
 marker lasts until the controller answers again (Persistent observe marker, below). An Apply error after which the agent still owns Wi-Fi
-(rolled back to last-good) keeps takeover; that system_cfg is retried once when the controller sends it again
-(§3.7, cfgversion), otherwise not until another arrives.
+(rolled back to last-good) keeps takeover and is an event with its error; that system_cfg is retried once when the
+controller sends it again (§3.7, cfgversion), and by the agent itself, while it is still the saved one, after
+5, 15, 30 and then every 60 min (`cfgack.go`, `retryFailedCfg`), each failure an event naming the next retry.
+(Before, nothing retried it unless the controller resent it: on one unit a channel change right after adoption
+failed once and the radio stayed on its old channel, without an event, until the agent restarted.)
 
 **Controller identity** (`cmd/udeco-ap/ctlid.go`, Deco). While a Deco sits in CFE recovery its bootloader
 answers ARP for 192.168.0.1 with 02:66:77:55:55:10, and the other units' informs went to it ("connection

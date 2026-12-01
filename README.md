@@ -257,7 +257,8 @@ scope here.
    the AP and adopt it again.
    With `"takeover": false` the agent only reports to UniFi and changes
    nothing. With `"apply": false` it logs its plans without applying them.
-   `log` is `syslog` (the default) or `stderr`.
+   `log` is `syslog` (the default) or `stderr`. On udeco firmware it is
+   always `syslog`: read it with `logread`.
    Optional keys, all off by default: `wpa3`, `min_rates`, `mdns_bridge`,
    `hotspot2`, `mgmt_sources`, `uplink_gateway_down`, `rx_desense` (keep
    TP-Link's glitch-based receiver desense, which a U6 Pro runs off),

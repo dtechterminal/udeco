@@ -70,11 +70,14 @@ func main() {
 	if err != nil {
 		log.Fatalf("udeco-ap: %v", err)
 	}
+	// udeco firmware's fixed keys (fwmode_udecofw.go), before the log is
+	// set up: one of them is the log's destination
+	fwNotes := firmwareConfig(cfg)
 	setupLog(cfg.Log, os.Stderr)
 	for _, d := range cfg.deprecations() {
 		log.Printf("udeco-ap: %s", d)
 	}
-	for _, d := range firmwareConfig(cfg) { // udeco firmware's fixed keys (fwmode_udecofw.go)
+	for _, d := range fwNotes {
 		log.Printf("udeco-ap: %s", d)
 	}
 	if cfg.jio() {

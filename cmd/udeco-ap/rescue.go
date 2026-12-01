@@ -246,9 +246,16 @@ func (a *agent) rescueEval(up float64) bool {
 }
 
 // rescueListening describes the listener for an event.
+// With keys loaded but no listener, the port could not be bound yet (the
+// boot watchdog's own server, udeco-ap -rescue-sshd, may still hold it
+// and serve the same keys): that is not "no key".
 func (a *agent) rescueListening() string {
-	if s := a.rescue.srv; s != nil && s.Addr() != nil {
+	s := a.rescue.srv
+	switch {
+	case s != nil && s.Addr() != nil:
 		return "listening, key-only"
+	case s != nil && s.Keys() > 0:
+		return fmt.Sprintf("not listening here yet: %d key(s) loaded, the port re-tried every %s (the boot watchdog's rescue server may still hold it)", s.Keys(), rescueEvery)
 	}
 	return "not listening: no key in " + strings.Join(rescueKeyFiles("/", a.o.base), " and ")
 }

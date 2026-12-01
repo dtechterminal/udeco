@@ -65,6 +65,12 @@ func TestFirmwareConfig(t *testing.T) {
 	if again := firmwareConfig(c); len(again) != 0 {
 		t.Errorf("second pass changed %q", again)
 	}
+	// "log": "stderr", carried over from a stock deployment: procd sends
+	// stderr nowhere, so the log goes to syslog (one more note)
+	c.Log = logStderr
+	if notes := firmwareConfig(c); c.Log != logSyslog || len(notes) != 1 {
+		t.Errorf("log stderr: now %q, notes %q; want syslog and one note", c.Log, notes)
+	}
 	os.WriteFile(p, []byte(`{"inform_url":"http://192.168.0.1:8080/inform","console_ip":"192.168.0.1","sshd_port":22}`), 0o600)
 	if _, err := loadConfig(p); err != nil {
 		t.Errorf("sshd_port 22 refused: %v", err)

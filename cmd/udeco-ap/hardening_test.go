@@ -362,6 +362,54 @@ func TestCfgVersionAckAfterApply(t *testing.T) {
 	}
 }
 
+// A system_cfg whose apply failed is retried by the agent itself once its
+// backoff (cfgRetryDelay) ran out, without the controller sending it
+// again: not before, and with bcmwifi's failure memory cleared first.
+func TestFailedCfgRetriedAfterBackoff(t *testing.T) {
+	clk := newFakeClock()
+	h := newHarness(t, func(c *Config, o *options) { c.Takeover, c.Apply = true, true; o.now = clk.now })
+	h.a.events.clock = clk.now
+	h.ctl.queue(adoptReply, provisionReply(testCfg))
+	h.start()
+	eventually(t, "cfgversion c1 reported", func() bool { return cfgversionOf(h.ctl.last()) == "00000000000000c1" })
+
+	h.wifi.mu.Lock()
+	h.wifi.applyErr = errors.New("set chanspec 11: refused")
+	h.wifi.mu.Unlock()
+	cfg2 := testCfg + "wireless.1.hide_ssid=true\n"
+	h.ctl.queue(strings.ReplaceAll(provisionReply(cfg2), "c1", "c2"))
+	eventually(t, "failed apply", func() bool { return h.rec.count("apply") >= 2 })
+	eventually(t, "the controller's queue drained", func() bool { return h.ctl.pending() == 0 })
+
+	// informs go on (no resend): before the backoff, no retry
+	clk.add(cfgRetryDelay(1) - time.Second)
+	time.Sleep(100 * time.Millisecond)
+	if n := h.rec.count("apply"); n != 2 {
+		t.Fatalf("%d applies before the backoff ran out, want 2", n)
+	}
+	h.wifi.mu.Lock()
+	h.wifi.applyErr = nil
+	h.wifi.mu.Unlock()
+	clk.add(2 * time.Second)
+	eventually(t, "c2 reported after the agent's own retry", func() bool { return cfgversionOf(h.ctl.last()) == "00000000000000c2" })
+	h.stop()
+	if !strings.Contains(h.logs.all(), "failed 1 time(s): retrying it after 5m0s") {
+		t.Errorf("no retry logged:\n%s", h.logs.all())
+	}
+	l := h.rec.list()
+	if i := slices.Index(l, "forget-failed"); i < 0 || !slices.Contains(l[i+1:], "apply") {
+		t.Errorf("no ForgetFailed before the retry: %v", l)
+	}
+}
+
+func TestCfgRetryDelay(t *testing.T) {
+	for n, want := range map[int]time.Duration{0: 5 * time.Minute, 1: 5 * time.Minute, 2: 15 * time.Minute, 3: 30 * time.Minute, 4: time.Hour, 9: time.Hour} {
+		if got := cfgRetryDelay(n); got != want {
+			t.Errorf("cfgRetryDelay(%d) = %s, want %s", n, got, want)
+		}
+	}
+}
+
 // Observe mode acknowledges after logging the plan.
 func TestCfgVersionAckObserve(t *testing.T) {
 	stockOnly(t) // observe, hand-back or stock defaults: not in udeco firmware builds
