@@ -7,6 +7,7 @@ import (
 	"github.com/dtechterminal/udeco/internal/models"
 	"github.com/dtechterminal/udeco/internal/rf"
 	"github.com/dtechterminal/udeco/internal/translate"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -720,6 +721,57 @@ func ParentDevice(bssid string, neigh map[string]string) string {
 		}
 	}
 	return found
+}
+
+// SiblingDevice is ParentDevice for a scanned BSS, with neigh holding both
+// ARP entries (mac -> ip) and bridge-learned MACs (mac -> ""). sibling: some
+// LAN device shares the BSSID's middle four bytes, so the BSS is another AP
+// of the LAN. dev: that AP's MAC, when it is one device: the only match, or
+// the only match with an IP when a sibling shows several MACs on the wire
+// (bridge and port addresses differ in the first and last byte).
+func SiblingDevice(bssid string, neigh map[string]string) (dev string, sibling bool) {
+	b := strings.ToLower(bssid)
+	if len(b) != 17 {
+		return "", false
+	}
+	var all, withIP []string
+	for mac, ip := range neigh {
+		m := strings.ToLower(mac)
+		if len(m) == 17 && m != b && m[3:14] == b[3:14] && !slices.Contains(all, m) {
+			all = append(all, m)
+			if ip != "" {
+				withIP = append(withIP, m)
+			}
+		}
+	}
+	switch {
+	case len(all) == 0:
+		return "", false
+	case len(all) == 1:
+		return all[0], true
+	case len(withIP) == 1:
+		return withIP[0], true
+	}
+	return "", true
+}
+
+// LANDevices is s.ARP plus the MACs br-lan learned from the wire (the AP's
+// own left out) with no IP: the other APs of the LAN show in the bridge's
+// FDB through their broadcasts even when this AP never spoke IP to them,
+// which is when ARP alone left them out (Decos rarely talk to each other).
+func LANDevices(s *Snapshot) map[string]string {
+	m := make(map[string]string, len(s.ARP)+len(s.FDB))
+	for mac, ip := range s.ARP {
+		m[strings.ToLower(mac)] = ip
+	}
+	for _, e := range s.FDB {
+		if mac := strings.ToLower(e.MAC); !e.Local && mac != "" {
+			if _, ok := m[mac]; !ok {
+				m[mac] = ""
+			}
+		}
+	}
+	return m
 }
 
 // IfnamesByDevname maps the controller's VAP devnames (wifi0ap5, rai1) to the

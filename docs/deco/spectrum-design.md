@@ -197,7 +197,7 @@ Off-channel share comes from beacon counting. At idle wl0 sends 19.2 beacons/s.
 All reads, no changes:
 1. `wl -i wlX chanspec` gives the home chanspec, to restore and compare later (`collect.go` already parses it) [D]. REV2: also gives the **home control channel** `c_h` (9 for `9u`, 40 for `40/80`), which §3.2 treats specially. Read it before the first call, never during one (§2.4) [M T7].
 2. `wl -i wlX noise` gives the home noise floor `Nhome` [M: -97 / -95]. REV2: [M] -93..-97 on wl0, -95..-96 on wl1 over 20 min.
-3. The channel list comes from the cached `Caps.Channels` (`wl chanspecs`, `caps.go:180-189`): the 20 MHz chanspecs to measure, plus which 40/80 MHz blocks exist [D]. REV2: minus the radio's sticky **unmeasured** set (§3.2), which is probed in pass 1 only.
+3. The channel list comes from the cached `Caps.Channels` (`wl chanspecs`, `caps.go:180-189`): the 20 MHz chanspecs to measure, plus which 40/80 MHz blocks exist [D]. Every band calls every channel in pass 1; a channel that ends ZERO is skipped in pass 2 of that band only (§3.2).
 4. Clients: `wl -i <vif> assoclist` for each user vif of this radio (from `userVAPs`) [D].
 5. Airtime gate: `wl -i wlX chanim_stats us`, twice, 2 s apart (§8.1) [D: parser `parseChanimUs`]. REV2: replaced by one `wl -i wlX cca_get_stats -c 0 -s 5` (§8.1) [M T5].
 6. REV2: `wl -i wlX chanim_stats all`: the first pre-call snapshot (§3.2 step 4).
@@ -224,14 +224,14 @@ MinHome = 4        # REV2 [A]: home-record rewrites needed for the home control 
 
 Per band, before the first call: read §3.1 (home chanspec → home control channel `c_h`, `Nhome`, channel list, clients, gate), and take the first `chanim_stats all` snapshot `S`.
 
-For each pass, for each 20 MHz channel `c` of the radio in ascending order (pass 2 in reverse [A]). REV2: pass 2 **skips** every channel that is in the radio's unmeasured set (sticky, or ZERO in pass 1):
+For each pass, for each 20 MHz channel `c` of the radio in ascending order (pass 2 in reverse [A]). REV2: pass 2 **skips** every channel that was ZERO in pass 1 (the band's unmeasured set):
 1. Run the guard (§8): client-drop check, context and budget.
 2. ~~`wl -i wlX scan -t passive -p 110 -c <cs>`~~ REV2: `wl -i wlX scan -t passive -p 110 -c <n>`, where `<n>` is the **decimal channel number** (`1`, `36`), never the hex chanspec: `-c 0x1001` is rejected with exit 254 and scans nothing [M T2]. On "Busy" (acsd2 or another scan running), retry after 1 s, up to 3 times. REV2: any other non-zero exit on a channel other than `c_h` switches the radio to the fallback (§3.3).
 3. Poll `wl -i wlX scanresults` every 50 ms until it stops answering "Not Ready" / "Busy". "Not Found" counts as done with zero BSSes, as `Scan` already handles. REV2: stop at `CallMax`.
 4. `wl -i wlX chanim_stats all` → `S'`. REV2: classify, using only the record for `c` and the home control record (T2: those are the only two a call writes):
    - **`c == c_h`** (the home control channel): nothing to classify. Its own call never writes a record and never leaves the channel [M T8]; the call is kept only for its BSS list (5 BSSes on wl0, 6 on wl1, the home channel's neighbours that no other call can hear) [M T8]. ~~The step-4 freshness rule applied here~~: under the VERIFIER rule it was always stale and tripped the fallback on every band [M T4].
    - **`c ≠ c_h`**, record `r = S'[c]`, previous `r0 = S[c]`:
-     - **ZERO** if `crsglitch == 0 && bad plcp == 0` and all five cca fields are 0, whether or not it changed (T1 r2 / T4: a placeholder's noise moved -100 → -101, so it "changed") [M]. Add `c` to the radio's **unmeasured** set (sticky until the agent restarts), log it, no retry, no fallback.
+     - **ZERO** if `crsglitch == 0 && bad plcp == 0` and all five cca fields are 0, whether or not it changed (T1 r2 / T4: a placeholder's noise moved -100 → -101, so it "changed") [M]. Add `c` to the band's **unmeasured** set (this band only; the next band calls it again), log it, no retry, no fallback.
      - **STALE** if `r` is absent or equal to `r0` in all eight fields. Read again after 100 ms; if still stale, queue one retry of this call at the end of the pass. Still stale after that → `c` is **missing**.
      - **OK** otherwise: fold `r` into `c`'s samples.
    - **Home rewrite**, only when `c ≠ c_h`: `h = S'[c_h]`. If `h ≠ S[c_h]` and `h` is not ZERO, fold `h` into the home samples `H`. A home rewrite is never evidence for any other channel (T2), and an all-zero one is dropped (seen on wl1: `-c 157` left 0xd028 with every field 0 [M T2]).
@@ -240,7 +240,7 @@ For each pass, for each 20 MHz channel `c` of the radio in ascending order (pass
 6. Wait so that at least `HomeGap` has passed since step 3 finished. Polling latency counts towards it, because it is spent on the home channel.
 
 REV2: after the last call, per channel:
-- **unmeasured**: in the sticky set, or ZERO in any call of this band. No row, no block that contains it (§5, §6). Why sticky: one call can leave a *near-empty* record (149: glitch 8, nopkt 1, u 1) that passes both rules and then reverts to all-zero [M T2]. Without the sticky set, a band that happened to get two near-empty records would publish UNII-3 at about 1 % busy.
+- **unmeasured**: ZERO in any call of this band. No row, no block that contains it (§5, §6). One call can leave a *near-empty* record (149: glitch 8, nopkt 1, u 1) that passes both rules and then reverts to all-zero [M T2]; a ZERO in either pass drops the channel for the band. Until 2026-12-01 a ZERO was also *sticky* (unmeasured in every band until the agent restarted). Dropped: on the three X20s it kept channels the radio can measure out of every later Environment scan (Bedroom, home 48: 149-157 missing while 161 measured and anita# was heard on 161 at -71 dBm; Ankur's Room and Hallway, home 161, measured different subsets of 149-169). The cost is the risk below (§13): a band whose every call on a channel gets a near-empty record publishes it at about 1 % busy.
 - **measured**: `c ≠ c_h`, not unmeasured, and OK in **every** pass that called it (after the retry).
 - **home control**: measured if `|H| ≥ MinHome` (T4: 20 rewrites on wl0, 16 on wl1 [M]); otherwise missing. If `c_h` is also in the unmeasured set (a home on an unmeasurable channel), it is unmeasured.
 - **missing**: anything else. A row that needs a missing channel makes the band fail (`ErrIncomplete`, §6.6).
@@ -586,7 +586,7 @@ REV2: and now on both radios: no scan-caused drop in 3 wl1 sweeps, about 60 sing
   - `rftable_wl0.json` and `rftable_wl1.json`: `{"boot_id", "uptime_done", "wall_done", "kind", "width", "abnormal", "rows":[...]}`.
   - A row of 9 keys is about 150 B, so 11 rows on 2.4 GHz is about 1.7 kB, and a manual all-widths table is at most about 2.7 kB per radio. Each file stays under 4 kB.
   - Optionally `spectrum_wlX.last.json`: per-channel `ChannelStat`s (raw cca fields, noise min, `P_bss`, `n_ctl`) of the last attempt, successful or not, at about 3 kB, for local diagnosis.
-  - REV2: it also carries each channel's class (measured / unmeasured / missing, home samples `|H|`) and the radio's sticky unmeasured set, so an omitted 149 block can be explained from the device. The sticky set itself lives only in memory (§3.2); it is relearned in pass 1 of the first band after a restart.
+  - REV2: it also carries each channel's class (measured / unmeasured / missing, home samples `|H|`) and the band's unmeasured (ZERO) channels, so an omitted 149 block can be explained from the device.
   - **Total under 16 kB.**
 - **Writes.** Write `*.tmp`, then `rename`, mode 0600. If a write fails, log it and carry on with the in-memory copy; a failed write never fails a scan. ENOSPC does not happen on this ramfs (no limit), so the bound is the agent's own: the files above stay under 16 kB in total and are overwritten, never appended.
 - **Restart and reboot.**
@@ -704,7 +704,7 @@ REV2: changes to the proposals above, from the device tests:
 - `ChannelStat` gains `Class` (`measured` | `unmeasured` | `missing`), `HomeSamples int` (`|H|`, home control channel only) and `Zero, Stale int` (per-call counts, diagnostics).
 - New pure helper `classifyRecord(before, after chanimRecord, present bool) recordClass` (ZERO before STALE before OK, §3.2 step 4), and `foldHome(st *ChannelStat, before, after chanimRecord)` for the rewrites. `foldRecords` folds **only** the record of the scanned channel (`only`) and never the home record into it [M T2].
 - `channelInterference` takes the band's chanim baseline `B` and skips `N_elev` for the home control channel (§4.2). `bssPower` applies the primary-channel rule.
-- `Collector` keeps the sticky unmeasured set per radio (`map[string]map[int]bool`, in memory) and the fallback mode per radio, both cleared only by a restart.
+- `Collector` keeps the fallback mode per radio, cleared only by a restart. The unmeasured (ZERO) set is per band (`bandRun.zeroed`); until 2026-12-01 it was kept per radio until restart (sticky).
 - `MeasureSpectrum` holds a lock that `Collect` also takes for its `wl chanspec` read; while a band runs, `Collect` reports the home chanspec captured at band start instead of reading it [M T7].
 - `OwnAirtime` uses `wl cca_get_stats -c 0 -s 5` (mean `ibss %`), falling back to `chanim_stats us` with Δwall (§8.1). New parser `parseCCAGetStats`.
 
@@ -927,7 +927,7 @@ Controller-side tests that only a live controller can settle are in CE §11. The
 - VERIFIER: **missing inputs.** `docs/deco/spectrum-measurements.md` and `internal/wl/testdata/spectrum/` do not exist yet. Every [M] claim above rests on the scratchpad files in "Sources", which can be wiped. §11.4 (copying them in) is a prerequisite, not a follow-up.
   - REV2: resolved. Both exist; the e* and t* captures are in the repo (untracked as of this writing; `docs/deco/` and `internal/wl/testdata/spectrum/` still need committing).
 - REV2: **every [M] comes from one unit, one firmware, one 20-minute session, with acsd2 alive and light, uncontrolled client traffic.** The home-rewrite behaviour and the UNII-3 placeholders in particular are undocumented driver behaviour; a firmware update could change either. The ZERO / STALE / `MinHome` checks make such a change fail loudly (band incomplete or fallback) rather than publish wrong rows.
-- REV2: **a near-empty placeholder can pass both record rules** (149: glitch 8, nopkt 1). The sticky unmeasured set and the "OK in every pass" rule cover the cases seen; two near-empty records in the first band after a restart would still publish a 149 row at about 1 % [A].
+- REV2: **a near-empty placeholder can pass both record rules** (149: glitch 8, nopkt 1). The "OK in every pass" rule and the per-band ZERO rule cover the case seen (near-empty, then ZERO in the same band); a band whose every call on 149 gets a near-empty record would publish a 149 row at about 1 % [A]. Since 2026-12-01 that can happen in any band, not only the first after a restart (the sticky set was dropped, §3.2).
 
 ### 13.1 REV2: what is still assumed
 
@@ -981,7 +981,7 @@ Errors: `ErrScanAborted` (ctx, Budget, client drop, Guard), `ErrIncomplete` (a n
 - `t4_wl0_chunked.txt` replayed call by call: 22 calls `scan -t passive -p 110 -c <decimal>`, ≥ 400 ms home before each, no retry, no fallback, ch9 from |H| = 20 rewrites. Rows 1..11: u 18, 6, 10, 5, 4, 20, 6, 11, 30, 21, 11; interference -69, -59, -56, -54, -53, -53, -53, -53, -50, -54, -56 (§2.2 REV2). 40 MHz: 18, 20, 10, 11, 30, 21, 11 (§5 REV2). 24 BSSes.
 - `t4_wl1_chunked.txt` replayed: 13 calls (pass 2 skips 149-165), 149-165 unmeasured, no fallback. 20 MHz 36/40/44/48: u 2/8/2/4, interference -78/-72/-78/-78; 40 MHz 36 (8, -72), 44 (4, -78); 80 MHz 36 (5210, 8, -72).
 - e5: u ch9 29, ch1 30, ch5 3; e5+e6 ch9 37, ch1 28; interference ch1 -65, ch2 -59, ch5 -53, ch9 -50, ch11 -56. T1 r2 0xd0a1 is ZERO; T2's 149 near-empty record passes both rules; T2 `-c 157` leaves an all-zero home rewrite. `cca_get_stats` (T5): wl0 0.066, wl1 0.012, summary-only 0.06, rc 255 → fallback.
-- Synthetic fakes: sticky unmeasured set across bands, STALE re-read and one retry, fallback trigger, hex-style rejection → sweep, mode remembered, Busy retry, guard / budget / cancel / client-drop aborts with `scanabort`, CallMax, chanspec mismatch, all-ZERO band fails with the old table kept, Collect during a band reports the band-start chanspec and never reads `wl chanspec`.
+- Synthetic fakes: unmeasured for one band only (measured again in the next), STALE re-read and one retry, fallback trigger, hex-style rejection → sweep, mode remembered, Busy retry, guard / budget / cancel / client-drop aborts with `scanabort`, CallMax, chanspec mismatch, all-ZERO band fails with the old table kept, Collect during a band reports the band-start chanspec and never reads `wl chanspec`.
 
 **Differences from §11 (decided while building).**
 - Per-radio `SpectrumRunner` instead of `Collector.MeasureSpectrum`; rows are `wl.SpectrumRow` (9 keys) because upstream's `openwrt` package was out of scope (`SpectrumRow.Entry()` gives the 5-key `openwrt.SpectrumEntry`). `Associated` is internal to the client guard. `ScanPlan` has no `Chunk`; it adds `StaleReread`, `BusyRetry/BusyTries`, `SweepGap`, `SweepMax` (5 s, [A]), the gate and client-guard numbers.

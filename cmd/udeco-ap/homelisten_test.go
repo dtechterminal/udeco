@@ -46,3 +46,25 @@ func TestHomeListenRound(t *testing.T) {
 		t.Errorf("listened during a Wi-Fi apply: %v", h.calls)
 	}
 }
+
+// A sibling Deco heard on the shared 5 GHz channel, known to this unit only
+// from the bridge FDB (no ARP entry: the units never speak IP to each
+// other), is reported in scan_table. It was left out as a would-be rogue
+// on the site SSID, which left the 5 GHz scan_table empty (2026-12-01).
+func TestMergeReportsFDBOnlySibling(t *testing.T) {
+	now := time.Unix(10_000, 0)
+	sc := newScanner()
+	sc.addBSS("na", apstate.ScanResult{Band: "na", Time: now, BSS: []apstate.BSS{
+		{BSSID: "be:a7:b9:59:28:05", SSID: "D Tech Terminal", Freq: 5805, Channel: 161, Signal: -62},
+	}})
+	s := &apstate.Snapshot{
+		ARP: map[string]string{"1c:6a:1b:5f:15:c1": "192.168.0.1"},
+		FDB: []apstate.FDBEntry{{MAC: "b0:a7:b9:59:28:00", Port: 1}},
+	}
+	f := map[string]any{"radio_table": []map[string]any{{"radio": "na", "name": "wifi1"}}}
+	sc.merge(f, s, apstate.CfgInfo{IDs: map[string]string{"D Tech Terminal": "w1"}}, now)
+	rows, _ := f["radio_table"].([]map[string]any)[0]["scan_table"].([]map[string]any)
+	if len(rows) != 1 || rows[0]["bssid"] != "be:a7:b9:59:28:05" || rows[0]["serialno"] != "b0:a7:b9:59:28:00" || rows[0]["is_ubnt"] != true {
+		t.Fatalf("scan_table: %v", rows)
+	}
+}

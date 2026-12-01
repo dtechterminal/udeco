@@ -286,6 +286,7 @@ func (sc *scanner) merge(f map[string]any, s *apstate.Snapshot, info apstate.Cfg
 			noise[r.Band] = r.Noise
 		}
 	}
+	lan := apstate.LANDevices(s)
 	names, tables := map[string]string{}, map[string]bool{}
 	for _, row := range rows {
 		band, _ := row["radio"].(string)
@@ -296,7 +297,7 @@ func (sc *scanner) merge(f map[string]any, s *apstate.Snapshot, info apstate.Cfg
 		delete(row, "spectrum_table_time")
 		row["spectrum_scanning_abnormal"] = false
 		if res, ok := sc.results[band]; ok {
-			row["scan_table"] = u6ScanRows(apstate.ScanTable(res, now, own, site, s.ARP), noise[band])
+			row["scan_table"] = u6ScanRows(apstate.ScanTable(res, now, own, site, lan), noise[band])
 		}
 		r := sc.runners[band]
 		if r == nil {

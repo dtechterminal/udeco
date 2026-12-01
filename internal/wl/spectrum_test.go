@@ -547,10 +547,12 @@ func synthReplay(band string, custom func(r *replay, ch, occ int) error) *replay
 	return r
 }
 
-// TestUnmeasuredIsSticky: 149's near-empty record (glitch 8, nopkt 1, T2)
-// passes both rules in pass 1; a later ZERO makes it unmeasured for this
-// band and the next, even when the next band's records look OK.
-func TestUnmeasuredIsSticky(t *testing.T) {
+// TestUnmeasuredForOneBand: 149's near-empty record (glitch 8, nopkt 1, T2)
+// passes both rules in pass 1; the ZERO in pass 2 makes it unmeasured for
+// this band (no row). The next band calls it again and, with OK
+// records, measures it: until 2026-12-01 a ZERO kept the channel out until
+// the agent restarted, and the Decos' Environment scans lost 149-165 for good.
+func TestUnmeasuredForOneBand(t *testing.T) {
 	band := 1
 	r := synthReplay("na", func(r *replay, ch, occ int) error {
 		if ch == 149 && band == 1 {
@@ -561,6 +563,15 @@ func TestUnmeasuredIsSticky(t *testing.T) {
 		}
 		return nil
 	})
+	calls149 := func(from int) int {
+		n := 0
+		for _, sc := range r.scans()[from:] {
+			if scanChannel(sc) == 149 {
+				n++
+			}
+		}
+		return n
+	}
 	c := newSpecCollector(t, r)
 	s := spectrumOf(t, c, "na")
 	req := SpectrumRequest{Widths: []int{20, 80}, SkipGate: true}
@@ -571,9 +582,15 @@ func TestUnmeasuredIsSticky(t *testing.T) {
 	if st := channelStat(res.Diag, 149); st.Class != ClassUnmeasured || st.Zero != 1 {
 		t.Errorf("band 1: 149 %+v", st)
 	}
+	if !slices.Equal(res.Diag.Unmeasured, []int{149}) {
+		t.Errorf("band 1 unmeasured %v", res.Diag.Unmeasured)
+	}
 	chans, _, _ := rowsSummary(res.Rows[20])
 	if slices.Contains(chans, 149) || len(chans) != 8 || len(res.Rows[80]) != 1 {
 		t.Errorf("band 1 rows: 20 %v, 80 %+v", chans, res.Rows[80])
+	}
+	if n := calls149(0); n != 2 {
+		t.Errorf("band 1 called 149 %d times, want 2 (OK-looking, then ZERO)", n)
 	}
 	n1 := len(r.scans())
 	band = 2
@@ -581,20 +598,20 @@ func TestUnmeasuredIsSticky(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st := channelStat(res.Diag, 149); st.Class != ClassUnmeasured || st.Samples != 1 {
-		t.Errorf("band 2: 149 %+v (probed once, still unmeasured)", st)
+	if st := channelStat(res.Diag, 149); st.Class != ClassMeasured || st.Samples != 2 {
+		t.Errorf("band 2: 149 %+v (measured again)", st)
 	}
-	c149 := 0
-	for _, sc := range r.scans()[n1:] {
-		if scanChannel(sc) == 149 {
-			c149++
-		}
+	if len(res.Diag.Unmeasured) != 0 {
+		t.Errorf("band 2 unmeasured %v", res.Diag.Unmeasured)
 	}
-	if c149 != 1 {
-		t.Errorf("band 2 called 149 %d times; pass 2 must skip it", c149)
+	if n := calls149(n1); n != 2 {
+		t.Errorf("band 2 called 149 %d times, want both passes", n)
 	}
-	if chans, _, _ := rowsSummary(res.Rows[20]); slices.Contains(chans, 149) {
+	if chans, _, _ := rowsSummary(res.Rows[20]); !slices.Equal(chans, naChans) {
 		t.Errorf("band 2 rows %v", chans)
+	}
+	if len(res.Rows[80]) != 2 {
+		t.Errorf("band 2 80 MHz rows %+v, want 36 and 149", res.Rows[80])
 	}
 }
 

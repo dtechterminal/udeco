@@ -81,6 +81,50 @@ func TestScanTable(t *testing.T) {
 	}
 }
 
+// A sibling AP the unit never spoke IP to is only in the bridge FDB: its
+// BSS on a site SSID must still be reported (the field case of 2026-12-01:
+// two Decos on 5 GHz channel 161 heard each other every minute and sent an
+// empty scan_table, so the controller's AP-to-AP readings went stale).
+func TestScanTableSiblingFromFDB(t *testing.T) {
+	now := time.Unix(1000, 0)
+	s := &Snapshot{
+		ARP: map[string]string{"1c:6a:1b:5f:15:c1": "192.168.0.1"},
+		FDB: []FDBEntry{
+			{MAC: "b0:a7:b9:59:28:00", Port: 1},              // Hallway: bridge MAC only
+			{MAC: "b4:a7:c6:a9:f4:f3", Port: 1},              // Garage
+			{MAC: "b4:a7:c6:a9:f4:f2", Port: 1},              // Garage's second MAC on the wire
+			{MAC: "b0:a7:b9:59:27:94", Port: 2, Local: true}, // this unit's own: never a sibling
+		},
+	}
+	lan := LANDevices(s)
+	if lan["b0:a7:b9:59:28:00"] != "" || lan["1c:6a:1b:5f:15:c1"] != "192.168.0.1" {
+		t.Fatalf("LANDevices: %v", lan)
+	}
+	if _, ok := lan["b0:a7:b9:59:27:94"]; ok {
+		t.Fatalf("LANDevices kept a local FDB entry: %v", lan)
+	}
+	r := ScanResult{Band: "na", Time: now, BSS: []BSS{
+		{BSSID: "be:a7:b9:59:28:05", SSID: "D Tech Terminal", Freq: 5805, Channel: 161, Signal: -62}, // Hallway
+		{BSSID: "b4:a7:c6:a9:f4:f5", SSID: "D Tech Terminal", Freq: 5745, Channel: 149, Signal: -80}, // Garage
+		{BSSID: "12:34:56:78:9a:bc", SSID: "D Tech Terminal", Freq: 5805, Channel: 161, Signal: -85}, // no LAN device
+	}}
+	rows := ScanTable(r, now, nil, map[string]bool{"D Tech Terminal": true}, lan)
+	if len(rows) != 2 {
+		t.Fatalf("rows: %v", rows)
+	}
+	if rows[0]["bssid"] != "be:a7:b9:59:28:05" || rows[0]["is_unifi"] != true || rows[0]["serialno"] != "b0:a7:b9:59:28:00" {
+		t.Errorf("FDB-only sibling: %v", rows[0])
+	}
+	if rows[1]["bssid"] != "b4:a7:c6:a9:f4:f5" || rows[1]["is_unifi"] != false || rows[1]["serialno"] != nil {
+		t.Errorf("sibling with two MACs: reported, but no single device: %v", rows[1])
+	}
+	// with an IP on one of its MACs, that one is the device
+	lan["b4:a7:c6:a9:f4:f3"] = "192.168.0.51"
+	if dev, sib := SiblingDevice("b4:a7:c6:a9:f4:f5", lan); !sib || dev != "b4:a7:c6:a9:f4:f3" {
+		t.Errorf("SiblingDevice with one ARP match = %q, %v", dev, sib)
+	}
+}
+
 func TestSplitBands(t *testing.T) {
 	res := SplitBands([]BSS{{BSSID: "a", Freq: 2412}, {BSSID: "b", Freq: 5745}, {BSSID: "c", Freq: 5180}},
 		[]ChanSurvey{{Freq: 2412, Active: 46, Busy: 23, Noise: -105}, {Freq: 5180, Active: 46, Busy: 0, Noise: -100}}, time.Unix(1, 0))

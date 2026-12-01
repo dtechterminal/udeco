@@ -44,7 +44,7 @@ type SpectrumBlock struct {
 // measures through b. The caller keeps one per radio (the runner holds the
 // radio's table).
 func NewSpectrumRunner(radio, band string, b SpectrumBackend) *SpectrumRunner {
-	return &SpectrumRunner{ext: b, radio: radio, band: band, phase: PhaseIdle, sticky: map[int]bool{}}
+	return &SpectrumRunner{ext: b, radio: radio, band: band, phase: PhaseIdle}
 }
 
 // runExt is Run through the backend.

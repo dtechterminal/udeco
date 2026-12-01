@@ -15,6 +15,32 @@ How sure each feature is:
 
 ## Unreleased
 
+- **Other APs of the site were left out of the neighbour scan (Built).**
+  A neighbour on one of the site's SSIDs was reported only when its BSSID
+  matched a MAC in the unit's ARP table. Decos rarely speak IP to each
+  other or to the other APs, so on a 5 GHz channel shared only with other
+  APs of the site (two Decos on 161) `scan_table` went out empty between
+  nightly scans, and the controller's AP-to-AP readings (AP deployment
+  density) went stale. The match now also uses the MACs the bridge learned
+  from the wire (its FDB). A sibling seen under several MACs is still
+  reported, with `is_unifi`/`serialno` only when one device is certain.
+- **Every client's uplink rate read 6 Mbps (Built).** The Broadcom driver
+  gives only the rate of the last frame a client sent. An idle or dozing
+  phone or laptop last sent a power-save or management frame, and those go
+  at a basic rate (6 Mbps on 5 GHz), so UniFi showed nearly every Deco
+  client at 6 Mbps uplink whatever its link: a tenant's laptop moving 55
+  Mbps showed 6. An 802.11n/ac/ax client never sends data at a legacy rate,
+  so for one of those a legacy reading now gives way to its last data-frame
+  rate seen within 10 minutes. With none seen yet, and for 11a/b/g-only
+  clients, the driver's value is reported as before.
+- **5 GHz channels dropped out of the Environment scan for good (Built).**
+  When the driver gave an empty (all-zero) reading for a channel, udeco
+  left that channel out of every later scan until it restarted. The X20 can
+  measure those channels (149-165, DFS), so each Deco's 5 GHz Environment
+  scan lost a different set of them for good: Bedroom showed 161 but none
+  of 149-157. An empty reading now drops the channel from that one scan
+  only, and the next scan measures it again.
+
 ## v0.3.10 (2026-12-01)
 
 Bug fixes for udeco firmware, found on the units after v0.3.9. Read

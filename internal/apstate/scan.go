@@ -339,10 +339,15 @@ func ChannelFreq(ch, ref int) int {
 
 // ScanTable builds radio_table[].scan_table rows. own: this AP's BSSIDs
 // (left out). siteSSIDs: SSIDs the UniFi serves on this AP; a neighbour on
-// one of those that can't be matched to a UniFi device is left out, so the
+// one of those that can't be matched to a LAN device is left out, so the
 // controller doesn't raise a rogue-AP alarm for another AP of the same
 // network (a UAP knows its siblings from the Ubiquiti beacon IE; we only
-// know devices we can see on the LAN). neigh: LAN neighbours (mac -> ip).
+// know devices we can see on the LAN). neigh: LAN neighbours (LANDevices:
+// mac -> ip, "" for a MAC only the bridge learned). A sibling is reported
+// whenever it matches; is_unifi and serialno only when it resolves to one
+// device. The sibling rows are what the controller's AP-to-AP readings (AP
+// deployment density) are built from: on a 5 GHz channel only other APs of
+// the site share, dropping them left scan_table empty.
 func ScanTable(r ScanResult, now time.Time, own map[string]bool, siteSSIDs map[string]bool, neigh map[string]string) []map[string]any {
 	age0 := int(now.Sub(r.Time).Seconds())
 	if age0 < 0 {
@@ -353,8 +358,8 @@ func ScanTable(r ScanResult, now time.Time, own map[string]bool, siteSSIDs map[s
 		if own[b.BSSID] || b.Freq == 0 {
 			continue
 		}
-		dev := ParentDevice(b.BSSID, neigh)
-		if dev == "" && b.SSID != "" && siteSSIDs[b.SSID] {
+		dev, sibling := SiblingDevice(b.BSSID, neigh)
+		if !sibling && b.SSID != "" && siteSSIDs[b.SSID] {
 			continue
 		}
 		age := age0

@@ -440,9 +440,9 @@ below). `cmd/udeco-ap/spectrum.go` drives `internal/wl`'s per-radio `SpectrumRun
 - **Passive (DFS) channels.** `wl chan_info` ("RADAR Sensitive, Passive"; without an answer 5 GHz 52-144) gives
   the band's passive channels. Every call is `wl scan -t passive`, so nothing is sent on them; their chunked
   calls dwell `PassiveDwell` 200 ms (the driver's own `scan_passive_time`) instead of 110 ms. A passive channel
-  still STALE after its retry is *unheard*: unmeasured for that band only (no row, no block containing it; not
-  sticky), never `ErrIncomplete`. On .205 under IN (03:30 run, `t9_wl1_dfs_in.txt`) 56 kept a non-zero record
-  that pass 2 did not rewrite and stopped the whole 5 GHz band; 52/60/64 are all-zero (ZERO, sticky) as UNII-3.
+  still STALE after its retry is *unheard*: unmeasured for that band only (no row, no block containing it), never
+  `ErrIncomplete`. On .205 under IN (03:30 run, `t9_wl1_dfs_in.txt`) 56 kept a non-zero record
+  that pass 2 did not rewrite and stopped the whole 5 GHz band; 52/60/64 are all-zero (ZERO: unmeasured for that band) as UNII-3.
 - The tables live in the runners; since 2026-11-20 the last good one per band is also kept on flash
   (`/tp_data/udeco/state/spectrum.json`, `cmd/udeco-ap/specsave.go`), written only when a band gets a new table
   or a spectrum-scan clears them, and restored at start: reported as a live table with its true age, without an

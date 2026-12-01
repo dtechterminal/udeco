@@ -101,6 +101,7 @@ type Collector struct {
 	mu     sync.Mutex // Collect state below
 	survey map[string]*surveyState
 	vaps   map[string]*vapCache // per radio
+	rx     map[string]rxSeen    // last data-frame rx rate per station (rxrate.go)
 
 	scanMu ctxMutex // one scan at a time: Scan or a spectrum band
 

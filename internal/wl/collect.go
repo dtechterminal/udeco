@@ -120,6 +120,7 @@ func (c *Collector) collectRadio(ctx context.Context, rs radioStatic, devs []str
 	if err != nil {
 		return r, err
 	}
+	rxSeenNow := map[string]bool{}
 	for _, v := range vaps {
 		out, err := c.wl(ctx, v.name, "sta_info", "all")
 		if err != nil {
@@ -140,8 +141,10 @@ func (c *Collector) collectRadio(ctx context.Context, rs radioStatic, devs []str
 				st.VHT = false // Broadcom's 2.4 GHz VHT rates are not 802.11ac
 			}
 		}
+		c.fixRxRates(rs.name, vap.Stations, now, rxSeenNow) // rxrate.go
 		r.VAPs = append(r.VAPs, vap)
 	}
+	c.pruneRxRates(rs.name, rxSeenNow)
 	return r, nil
 }
 

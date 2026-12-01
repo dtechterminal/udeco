@@ -158,7 +158,7 @@ type SpectrumDiag struct {
 	Started, Done time.Time
 	Calls         []CallDiag
 	Channels      []ChannelStat
-	Unmeasured    []int         // the radio's sticky set after this band
+	Unmeasured    []int         // channels a call left ZERO in this band (no row; the next band tries them again)
 	Passive       []int         // passive (DFS) channels of the band, from `wl chan_info`
 	Unheard       []int         // passive channels whose record no call refreshed: unmeasured for this band only
 	Omitted       map[int][]int // width -> lowest channels of blocks left out (unmeasured parts)
@@ -257,8 +257,11 @@ func (e *incompleteError) Is(target error) bool { return target == ErrIncomplete
 //	wl.NewSpectrumRunner(radio, band, backend) // another driver's runner (spectrum_ext.go)
 //
 // One runner exists per radio and lives as long as the Collector; it keeps
-// the radio's sticky unmeasured channels and its fallback (sweep) mode in
-// memory until the agent restarts (§3.2, §3.3). Commands go through the
+// the radio's fallback (sweep) mode in memory until the agent restarts
+// (§3.3). A channel a call leaves ZERO is unmeasured for that band only
+// (§3.2): until 2026-12-01 it stayed unmeasured until the agent restarted,
+// and one placeholder record kept a channel the X20 can measure (149-165,
+// DFS) out of every later Environment scan. Commands go through the
 // Collector's Runner (Options.Run). One scan runs at a time across radios
 // (Run and Scan share a lock); a second Run waits for the first or for ctx.
 //
@@ -299,9 +302,8 @@ type SpectrumRunner struct {
 	abnormal  bool
 	tableTime time.Time
 	rows      map[int][]SpectrumRow
-	restored  bool         // rows are a RestoreTable's, not measured here (FitRestored)
-	sticky    map[int]bool // unmeasured channels, until restart
-	sweep     bool         // fallback mode, until restart
+	restored  bool // rows are a RestoreTable's, not measured here (FitRestored)
+	sweep     bool // fallback mode, until restart
 }
 
 // Spectrum returns the runner of the radio on band ("ng" or "na"). The same
@@ -327,7 +329,7 @@ func (c *Collector) Spectrum(ctx context.Context, band string) (*SpectrumRunner,
 	}
 	s := c.spec[radio]
 	if s == nil {
-		s = &SpectrumRunner{c: c, radio: radio, band: band, phase: PhaseIdle, sticky: map[int]bool{}}
+		s = &SpectrumRunner{c: c, radio: radio, band: band, phase: PhaseIdle}
 		c.spec[radio] = s
 	}
 	return s, nil
@@ -447,29 +449,6 @@ func (s *SpectrumRunner) FitRestored(ctx context.Context) (kept, dropped int, er
 	return kept, dropped, nil
 }
 
-func (s *SpectrumRunner) isSticky(ch int) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.sticky[ch]
-}
-
-func (s *SpectrumRunner) addSticky(ch int) {
-	s.mu.Lock()
-	s.sticky[ch] = true
-	s.mu.Unlock()
-}
-
-func (s *SpectrumRunner) stickyList() []int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []int
-	for ch := range s.sticky {
-		out = append(out, ch)
-	}
-	sort.Ints(out)
-	return out
-}
-
 func (s *SpectrumRunner) sweepMode() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -507,7 +486,7 @@ func (s *SpectrumRunner) Run(ctx context.Context, req SpectrumRequest) (*Spectru
 	defer c.scanMu.Unlock()
 
 	b := &bandRun{c: c, s: s, req: req, plan: plan, radio: s.radio, band: s.band,
-		own: map[string]bool{}, acc: map[int]*chanAcc{}, bss: map[string]apstate.BSS{}, unheard: map[int]bool{},
+		own: map[string]bool{}, acc: map[int]*chanAcc{}, bss: map[string]apstate.BSS{}, unheard: map[int]bool{}, zeroed: map[int]bool{},
 		diag: &SpectrumDiag{Radio: s.radio, Band: s.band, Started: c.now(), HomeGap: plan.HomeGap}}
 	for _, m := range req.OwnBSSIDs {
 		b.own[strings.ToLower(m)] = true
@@ -515,7 +494,7 @@ func (s *SpectrumRunner) Run(ctx context.Context, req SpectrumRequest) (*Spectru
 	rows, err := b.run(ctx)
 	d := b.diag
 	d.Done = c.now()
-	d.Unmeasured = s.stickyList()
+	d.Unmeasured = sortedKeys(b.zeroed)
 	d.Unheard = sortedKeys(b.unheard)
 	if err != nil {
 		d.Err = err.Error()
@@ -565,7 +544,8 @@ type bandRun struct {
 	home        chanspec
 	ctl         int          // home control channel c_h
 	passive     map[int]bool // passive (DFS) channels: longer dwell; STALE after retry = unheard
-	unheard     map[int]bool // passive channels left unmeasured in this band (not sticky)
+	unheard     map[int]bool // passive channels left unmeasured in this band
+	zeroed      map[int]bool // channels a call left ZERO in this band: unmeasured, skipped in later passes
 	nhome       float64
 	own         map[string]bool
 	homeGap     time.Duration
@@ -1325,7 +1305,7 @@ func (b *bandRun) record(ch int, cls recordClass, r chanimRecord) {
 		a.recs = append(a.recs, r)
 	case classZero:
 		a.zero++
-		b.s.addSticky(ch)
+		b.zeroed[ch] = true
 	case classStale:
 		a.stale++
 		a.missing = true
@@ -1335,9 +1315,10 @@ func (b *bandRun) record(ch int, cls recordClass, r chanimRecord) {
 	}
 }
 
-// unmeasured reports whether ch has no row in this band: sticky (ZERO) or
-// a passive channel no call refreshed (unheard).
-func (b *bandRun) unmeasured(ch int) bool { return b.unheard[ch] || b.s.isSticky(ch) }
+// unmeasured reports whether ch has no row in this band: a call left it
+// ZERO, or it is a passive channel no call refreshed (unheard). Both last
+// for this band only: every band calls every channel in its first pass.
+func (b *bandRun) unmeasured(ch int) bool { return b.unheard[ch] || b.zeroed[ch] }
 
 // passiveChannels reads the band's passive (DFS) channels from `wl
 // chan_info` (a getter: "Channel 52\t5G Band, RADAR Sensitive, Passive").
