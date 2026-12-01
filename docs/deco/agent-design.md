@@ -583,8 +583,13 @@ uptime >= 120 s, no upgrade is in flight and TP-Link's rc.d boot chain has ended
 R17 detector (`decosys.InFlight`: upgrade flag files and `nvrammanager -u` / `upgrade` / `sshhttpget`
 processes; the boot chain). If the files never appear, or a boot script never ends, the gate opens anyway at
 600 s uptime (decision: a firmware that renames a flag must not keep the agent dark forever); an upgrade in
-flight always holds it. Checked every 5 s; nothing is informed, built or applied before it opens. After the
-gate, Enforce runs every 5 s until two clean passes and 3 min, then 60 s.
+flight always holds it. Checked every 5 s; nothing is informed, built or applied before it opens. On udeco
+firmware (build tag `udecofw`) the floor is 30 s instead of 120 s (`gateMinUptimeFW`): the image starts none of
+TP-Link's management, cloud or IoT services and its markers are there about 60 s into boot; instead the gate
+opens only after 3 further checks in a row find it open (`gateSettleChecks`, 15 s), so a marker TP-Link
+clears and writes again (repacd's `wifi_set_done` on awn's mesh role change) does not open it in the gap. The
+open event names the uptime each marker and the end of the boot chain were first seen at (cmd/udeco-ap
+boot.go `gateSeen`). After the gate, Enforce runs every 5 s until two clean passes and 3 min, then 60 s.
 
 **Worker tick** (`wifi.go`, every Enforce interval). In this order: `Ingress(true)` -> `Enforce` (which also
 re-asserts R8a, R11, the R16 cron invariant and the QoS removal) -> each `Report.Foreign` finding logged ->

@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -223,11 +224,41 @@ var jioGateFiles = []string{"/tmp/svc_load_ok"}
 
 const (
 	gateMinUptime = 120 // s
+	// gateMinUptimeFW is udeco firmware's floor: its image starts none of
+	// TP-Link's management, cloud or IoT services, so its boot is done once
+	// the marker files are there and hold (gateSettleChecks), about 60 s
+	// into boot on an X20, not at 120 s. The floor only keeps a marker left
+	// over from an earlier run of a script from opening the gate at once.
+	gateMinUptimeFW = 30 // s
+	// gateSettleChecks: on udeco firmware the gate opens only after this
+	// many checks in a row (gateEvery apart, 15 s at 5 s) found it open,
+	// so a marker TP-Link clears and writes again (repacd's wifi_set_done,
+	// on the mesh role change awn makes about 45 s into boot) does not open
+	// it in the gap. The stock deployment opens at its first open check.
+	gateSettleChecks = 3
 	// gateGiveUp: with the uptime past this, missing marker files no longer
 	// hold the gate (a firmware that never writes one would otherwise keep
 	// the agent silent forever); an upgrade in flight still does.
 	gateGiveUp = 600 // s
 )
+
+// gateFloor is the uptime below which the gate stays closed: 120 s on
+// stock firmware, gateMinUptimeFW on udeco firmware.
+func gateFloor() int {
+	if firmwareBuild {
+		return gateMinUptimeFW
+	}
+	return gateMinUptime
+}
+
+// gateSettle is how many further open checks the gate waits for before it
+// opens (0: it opens at the first).
+func gateSettle() int {
+	if firmwareBuild {
+		return gateSettleChecks
+	}
+	return 0
+}
 
 // gateStatus says whether the gate may open now and, if not, why. "Upgrade
 // in flight" and "boot chain running" are decosys's R17 detector
@@ -257,8 +288,8 @@ func gateStatus(root string, files []string) (open bool, why string) {
 		missing = append(missing, "the end of the rc.d boot chain ("+g.Boot[0]+")")
 	}
 	switch {
-	case up < gateMinUptime:
-		return false, fmt.Sprintf("uptime %.0f s < %d s", up, gateMinUptime)
+	case up < float64(gateFloor()):
+		return false, fmt.Sprintf("uptime %.0f s < %d s", up, gateFloor())
 	case len(missing) > 0 && up < gateGiveUp:
 		return false, "waiting for " + strings.Join(missing, ", ")
 	case len(missing) > 0:
@@ -270,19 +301,37 @@ func gateStatus(root string, files []string) (open bool, why string) {
 // waitGate blocks until the boot gate opens (or ctx ends). In takeover
 // mode the inbound fence is re-asserted at every check: TP-Link's own
 // firewall start, which runs during boot, rebuilds INPUT without it.
+// The open event names the uptime each marker was first seen at (and the
+// boot chain's end), to gateEvery: what the floor and the settle are
+// judged by on every unit's boot.
 func (a *agent) waitGate(ctx context.Context) error {
 	last, fenceErr := "", ""
+	files := gateFiles
+	if a.cfg.jio() {
+		files = jioGateFiles
+	}
+	seen := newGateSeen(files)
+	openRun := 0 // consecutive open checks
 	for {
-		files := gateFiles
-		if a.cfg.jio() {
-			files = jioGateFiles
-		}
+		seen.check(a.o.root)
 		open, why := gateStatus(a.o.root, files)
 		if open {
-			a.event("boot gate open: " + why)
-			return nil
+			if openRun >= gateSettle() {
+				a.event("boot gate open: " + why + seen.String())
+				return nil
+			}
+			if openRun == 0 && gateSettle() > 0 {
+				a.logf("boot gate: %s; opening after %d more checks that agree (%s apart)", why, gateSettle(), a.t.gateEvery)
+			}
+			openRun++
+			why = "settling: " + why
+		} else {
+			if openRun > 0 {
+				a.logf("boot gate: settle restarted: %s", why)
+			}
+			openRun = 0
 		}
-		if why != last {
+		if !open && why != last {
 			a.logf("boot gate closed: %s (no inform, no takeover yet; checking every %s)", why, a.t.gateEvery)
 			last = why
 		}
@@ -304,6 +353,65 @@ func (a *agent) waitGate(ctx context.Context) error {
 		case <-t.C:
 		}
 	}
+}
+
+// gateSeen records the uptime each boot marker, and the end of the rc.d
+// boot chain, was first seen at by the gate's checks.
+type gateSeen struct {
+	files []string
+	at    map[string]float64 // name -> uptime first seen
+	first float64            // uptime of the first check (-1: none yet)
+}
+
+func newGateSeen(files []string) *gateSeen {
+	return &gateSeen{files: files, at: map[string]float64{}, first: -1}
+}
+
+// bootChainEnd names the end of the rc.d boot chain in gateSeen.
+const bootChainEnd = "boot chain end"
+
+func (s *gateSeen) check(root string) {
+	up, err := readUptime(root)
+	if err != nil {
+		return
+	}
+	if s.first < 0 {
+		s.first = up
+	}
+	for _, f := range s.files {
+		if _, ok := s.at[f]; ok {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(root, f)); err == nil {
+			s.at[f] = up
+		}
+	}
+	if _, ok := s.at[bootChainEnd]; !ok {
+		if g, err := decosys.InFlight(root); err == nil && len(g.Boot) == 0 {
+			s.at[bootChainEnd] = up
+		}
+	}
+}
+
+// String is "; first seen at uptime: <name> <s> s, ..." (" <= <s>" for
+// one already there at the first check), or "" before any check.
+func (s *gateSeen) String() string {
+	if s.first < 0 {
+		return ""
+	}
+	var parts []string
+	for _, name := range append(slices.Clone(s.files), bootChainEnd) {
+		at, ok := s.at[name]
+		switch {
+		case !ok:
+			parts = append(parts, filepath.Base(name)+" never")
+		case at == s.first:
+			parts = append(parts, fmt.Sprintf("%s <= %.0f s", filepath.Base(name), at))
+		default:
+			parts = append(parts, fmt.Sprintf("%s %.0f s", filepath.Base(name), at))
+		}
+	}
+	return "; first seen at uptime: " + strings.Join(parts, ", ")
 }
 
 // ------------------------------------------------------------ R4 resources

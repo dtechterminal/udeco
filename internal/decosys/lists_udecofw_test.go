@@ -46,8 +46,9 @@ func TestFirmwareKeepsImageResetHandler(t *testing.T) {
 // still carries that change the radios, the clients or the LED (awnd, nrd,
 // acsd2, the Wi-Fi triggers ...), as the stock takeover does, and nothing
 // else, even on a unit that runs all of TP-Link's (the 205 fixture): no
-// management, cloud or web UI target and never wan. Restore starts none of
-// them again.
+// management, cloud or web UI target. wan goes too (its boot work, the
+// ports into br-lan, is done by the gate). Restore starts none of them
+// again.
 func TestFirmwareEnforceStopsOnlyWiFiDaemons(t *testing.T) {
 	u := newUnit(t, "205")
 	r := newFakeRun()
@@ -58,12 +59,12 @@ func TestFirmwareEnforceStopsOnlyWiFiDaemons(t *testing.T) {
 	}
 	ran := strings.Join(r.take(), "\n")
 	t.Logf("firmware Enforce:\n%s", ran)
-	for _, want := range []string{"/etc/init.d/awn stop", "/etc/init.d/nrd stop", `service delete {"name":"wifi"}`} {
+	for _, want := range []string{"/etc/init.d/awn stop", "/etc/init.d/nrd stop", "/etc/init.d/wan stop", `service delete {"name":"wifi"}`} {
 		if !strings.Contains(ran, want) {
 			t.Errorf("firmware Enforce did not run %q", want)
 		}
 	}
-	for _, never := range []string{"/etc/init.d/wan ", "tmpsvr", "dropbear", "uhttpd", "cloud", "mgmt false", "tipc"} {
+	for _, never := range []string{"tmpsvr", "dropbear", "uhttpd", "cloud", "mgmt false", "tipc"} {
 		if strings.Contains(ran, never) {
 			t.Errorf("firmware Enforce ran %q", never)
 		}

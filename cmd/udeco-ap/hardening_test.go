@@ -137,7 +137,8 @@ func TestGateStatus(t *testing.T) {
 		procs  map[string]string
 		open   bool
 	}{
-		{"early", "60.0", gateFiles, nil, false},
+		{"early", fmt.Sprintf("%d.0", gateFloor()-1), gateFiles, nil, false},
+		{"at the floor", fmt.Sprintf("%d.0", gateFloor()), gateFiles, nil, true},
 		{"booted", "130.0", gateFiles, nil, true},
 		{"wifi not done", "130.0", gateFiles[:1], nil, false},
 		{"gave up waiting", "700.0", nil, nil, true},
@@ -952,5 +953,46 @@ func TestNoSteeringWithoutController(t *testing.T) {
 		if strings.HasPrefix(c, "steer:") {
 			t.Errorf("steered: %s", c)
 		}
+	}
+}
+
+// The firmware floor sits below the stock one, and the settle is a
+// firmware-only wait (the stock deployment opens at its first open check).
+func TestGateFloorAndSettle(t *testing.T) {
+	if firmwareBuild {
+		if gateFloor() != gateMinUptimeFW || gateSettle() != gateSettleChecks {
+			t.Errorf("udeco firmware: floor %d settle %d", gateFloor(), gateSettle())
+		}
+	} else if gateFloor() != gateMinUptime || gateSettle() != 0 {
+		t.Errorf("stock: floor %d settle %d", gateFloor(), gateSettle())
+	}
+	if gateMinUptimeFW >= gateMinUptime || gateSettleChecks < 1 {
+		t.Errorf("firmware floor %d (stock %d), settle %d", gateMinUptimeFW, gateMinUptime, gateSettleChecks)
+	}
+}
+
+// gateSeen names each marker's first-seen uptime, "<=" for one already
+// there at the first check, and "never" for one that did not appear.
+func TestGateSeen(t *testing.T) {
+	root := t.TempDir()
+	write := func(p, v string) {
+		os.MkdirAll(filepath.Dir(filepath.Join(root, p)), 0o755)
+		os.WriteFile(filepath.Join(root, p), []byte(v), 0o644)
+	}
+	s := newGateSeen([]string{"/tmp/a", "/tmp/b", "/tmp/c"})
+	if s.String() != "" {
+		t.Errorf("before a check: %q", s.String())
+	}
+	write("/proc/uptime", "40.2 1.0\n")
+	write("/tmp/a", "")
+	s.check(root)
+	write("/proc/uptime", "55.0 1.0\n")
+	write("/tmp/b", "")
+	s.check(root)
+	write("/proc/uptime", "60.0 1.0\n")
+	s.check(root)
+	want := "; first seen at uptime: a <= 40 s, b 55 s, c never, boot chain end <= 40 s"
+	if got := s.String(); got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
 	}
 }

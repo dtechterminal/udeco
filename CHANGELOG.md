@@ -566,6 +566,16 @@ Review fixes to the rescue SSH, the boot watchdog and the event log:
   agent holds no lease, so the agent's client removes it at its first bind
   when the new lease is another address, also when the file appears while
   the client runs without a lease.
+- **udeco firmware takes over about 50 s sooner after a boot.** The boot
+  gate held the agent (no inform, no Wi-Fi of the controller's) until
+  120 s of uptime, a margin for TP-Link's whole stock boot. On udeco
+  firmware TP-Link's markers are all there about 60 s into boot (measured
+  on Bedroom), so the firmware build opens on the markers and the end of
+  the boot chain once 3 checks in a row (15 s) agree, with a 30 s floor;
+  the stock deployment keeps 120 s. The gate's open event now names the
+  uptime each marker was first seen at, so every boot measures itself.
+  wanDetection, whose boot work (the Ethernet ports into br-lan) is done
+  by then, is stopped with TP-Link's other daemons, as on stock firmware.
 - **The Deco's second Ethernet port as a UniFi port, with port VLANs.**
   The Network app draws an AP's ports only for the in-wall models (the
   U6-Mesh-Pro's two are not drawn, and its 5 GHz shows as 4x4). With

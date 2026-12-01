@@ -12,7 +12,11 @@ package decosys
 // AP has no foreign daemon doing that. Enforce stops exactly those, as the
 // stock deployment's takeover does (services_stock.go has the reasons), and
 // nothing else: management, cloud, IoT and the web UI are not in the
-// image, and wan (wanDetection, which powers the PHYs up at boot) stays.
+// image. wan (wanDetection) starts at boot and moves the Ethernet ports
+// into br-lan once it has decided the unit is an AP; by the time the boot
+// gate opens that is done (and phy_restore has powered the PHYs up), so it
+// is stopped with the rest, as the stock deployment's takeover does: a
+// later run would only move a port through br-wan again.
 //
 // Every target is noRestore: Restore starts none of them again (there is
 // no TP-Link stack to hand back to, I3), and kill targets never restart
@@ -35,6 +39,7 @@ var (
 		{init: "conn-indicator", procs: []string{"conn-indicator"}, procd: true, noRestore: true, why: "probes the internet, drives the LED"},
 		{init: "server-probe", procs: []string{"server-probe"}, procd: true, noRestore: true, why: "WAN probe"},
 		{init: "tsched", procs: []string{"tsched"}, procd: true, noRestore: true, why: "scheduler: LED night mode, reboot schedule, flash writes"},
+		{init: "wan", procs: []string{"wanDetection"}, noRestore: true, why: "WAN port detection: moves the Ethernet ports through br-wan; restarts imsnoop/iptv"},
 	}
 	phaseKills = []target{
 		// Keep /tmp/acsd2_channel_select_done: without it bcm_service would
