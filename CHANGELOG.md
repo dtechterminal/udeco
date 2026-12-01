@@ -15,6 +15,16 @@ How sure each feature is:
 
 ## Unreleased
 
+## v0.3.10 (2026-12-01)
+
+Bug fixes for udeco firmware, found on the units after v0.3.9. Read
+[how to flash it](https://github.com/dtechterminal/udeco/blob/v0.3.10/docs/deco/flashing.md)
+first: **Deco X20 V2 only**, and it **needs a UniFi Network controller**
+(the unit has no Wi-Fi of its own until one adopts it). A unit on v0.3.9
+takes this image the same way, through recovery mode. The image covers
+only the boot and root filesystems, not `/tp_data`, where the unit keeps
+its adoption, config and rescue keys.
+
 Three bugs found on the units after v0.3.9, fixed:
 
 - **udeco firmware logged nothing.** A config carried over from the stock
@@ -33,6 +43,16 @@ Three bugs found on the units after v0.3.9, fixed:
   `/dev/null`) and did not happen again in a repeat on Bedroom.
 - **The rescue SSH event blamed missing keys** when its keys were loaded
   and the port was still held by the boot watchdog's own rescue server.
+
+### Downloads
+
+| File | For | Install with |
+|---|---|---|
+| `udeco-fw-deco-x20-v0.3.10.bin` | TP-Link Deco X20 V2: udeco firmware, replacing TP-Link's | the Deco's recovery mode ([docs/deco/flashing.md](https://github.com/dtechterminal/udeco/blob/v0.3.10/docs/deco/flashing.md)) |
+| `udeco-ap-deco-x20-linux-armv7` and `.gz` | TP-Link Deco X20 V2 kept on TP-Link's firmware (Broadcom, armv7) | `deploy/deco-ap.sh` |
+| `udeco-ap-jio-jcow414-linux-mipsle` and `.gz` | JioFiber JCOW414 (MediaTek, mipsle) | `deploy/jio-ap.sh` |
+| `mt7603roam-jio-jcow414.ko.gz` | optional: the JCOW414's 2.4 GHz driver with WPA3 and 802.11r/k/v | `deploy/jio-ap.sh --driver FILE` |
+| `udeco_rl-jio-jcow414.ko.gz` | optional: the JCOW414's speed-limit module (`"rate_limits": true`) | `deploy/jio-ap.sh --rate-limit-module FILE` |
 
 ## v0.3.9 (2026-12-01)
 
