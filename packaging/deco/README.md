@@ -97,8 +97,8 @@ script also prints one rollback command, which drops the line from
 A `v*` tag publishes the udeco firmware next to the agent builds. The
 firmware job in [build.yml](../../.github/workflows/build.yml) makes it:
 
-- `udeco-fw-deco-x20-<tag>.bin`: the whole image, flashable through
-  CFE's recovery page;
+- `udeco-fw-deco-x20-<tag>.bin`: the whole image, flashed through the
+  Deco's recovery mode ([docs/deco/flashing.md](../../docs/deco/flashing.md));
 - `udeco-ap-deco-x20-armv7.gz`: the agent for a unit that stays on stock
   firmware;
 - for each of the two, a `.manifest.json` and its `.manifest.json.sig`,
@@ -138,10 +138,15 @@ can point at a mirror; the pin still holds.
    it. Only a tag is signed: a branch push, a manual run of any branch and
    a pull request build unsigned bundles, which no unit installs.
 3. Commit the owner's SSH public keys to
-   `firmware/deco-x20/rescue_authorized_keys.pub`, one per line. Every
-   image the job builds bakes them in as `/etc/udeco/rescue_authorized_keys`,
-   the rescue SSH keys a factory reset cannot remove. A tag fails while the
-   file holds no key; other builds warn and admit no one.
+   `firmware/deco-x20/rescue_authorized_keys.pub`, one per line. An image
+   bound for a private firmware repository bakes them in as
+   `/etc/udeco/rescue_authorized_keys`, the rescue SSH keys a factory reset
+   cannot remove, and a tag fails while the file holds no key. An image
+   bound for a public one (or any build that cannot read the repository's
+   visibility, except a tag, which fails) carries no key at all: the
+   owner's keys would let them into every unit flashed with it. Its users
+   add theirs in `/tp_data/udeco/rescue_authorized_keys`
+   ([docs/deco/flashing.md](../../docs/deco/flashing.md)).
 4. Choose where the firmware goes. The variable `FIRMWARE_RELEASE_REPO`
    (`owner/name`) defaults to this repository. For another repository, set
    the secret `FIRMWARE_RELEASE_TOKEN` to a token that can write that

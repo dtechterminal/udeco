@@ -19,9 +19,14 @@
 #   3. tools/deco-fw/build.sh, with --rescue-keys: $UDECO_RESCUE_KEYS when
 #      set, else firmware/deco-x20/rescue_authorized_keys.pub (the owner's
 #      committed public keys) when it holds a key line. With
-#      UDECO_REQUIRE_RESCUE_KEYS=1 (the release pipeline sets it on a tag)
-#      an image with no rescue key fails the build: it would leave a unit
-#      no break-glass way in (firmware-design.md section 2);
+#      UDECO_REQUIRE_RESCUE_KEYS=1 (the release pipeline sets it on a tag
+#      bound for a private firmware repository) an image with no rescue key
+#      fails the build: it would leave a unit no break-glass way in
+#      (firmware-design.md section 2). With UDECO_NO_RESCUE_KEYS=1 (the
+#      pipeline sets it when the firmware goes to a public repository) the
+#      image carries no key at all, whatever the files hold: a public image
+#      must not let its maintainer into every unit flashed with it. Its
+#      owner adds their own in /tp_data/udeco/rescue_authorized_keys;
 #   4. DIR (or --out DIR; default dist/firmware): udeco-fw-deco-x20-<version>.bin
 #      (the one udeco-fw-*.bin there), its .sha256, the firmware agent and
 #      SHA256SUMS.
@@ -115,7 +120,11 @@ keys=()
 # has_key FILE: FILE holds at least one public key line
 has_key() { grep -Eq '^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) ' "$1" 2>/dev/null; }
 keys_file=${UDECO_RESCUE_KEYS:-}
-if [ -n "$keys_file" ]; then
+if [ "${UDECO_NO_RESCUE_KEYS:-}" = 1 ]; then
+	[ "${UDECO_REQUIRE_RESCUE_KEYS:-}" = 1 ] && die "UDECO_NO_RESCUE_KEYS=1 and UDECO_REQUIRE_RESCUE_KEYS=1: choose one"
+	keys_file=
+	echo "[*] no rescue keys (UDECO_NO_RESCUE_KEYS=1): the owner adds theirs in /tp_data/udeco/rescue_authorized_keys"
+elif [ -n "$keys_file" ]; then
 	[ -r "$keys_file" ] || die "UDECO_RESCUE_KEYS=$keys_file: not readable"
 elif has_key "$RESCUE_KEYS"; then
 	keys_file=$RESCUE_KEYS
@@ -125,7 +134,7 @@ if [ -n "$keys_file" ] && has_key "$keys_file"; then
 	echo "[*] rescue keys: $keys_file"
 elif [ "${UDECO_REQUIRE_RESCUE_KEYS:-}" = 1 ]; then
 	die "no rescue key: ${keys_file:-$RESCUE_KEYS} holds no public key line, and a release image without one leaves a unit no break-glass way in (add the owner's public keys to firmware/deco-x20/rescue_authorized_keys.pub)"
-else
+elif [ "${UDECO_NO_RESCUE_KEYS:-}" != 1 ]; then
 	echo "[!] no rescue key (${keys_file:-$RESCUE_KEYS} holds none): the image's rescue SSH admits no one" >&2
 fi
 echo "[*] the image"

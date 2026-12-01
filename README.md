@@ -223,7 +223,11 @@ while it has any limit, and back on when none are left. Details are in
 
 ## Install
 
-You need root SSH on each unit; how to get it is out of scope here.
+To replace TP-Link's firmware with udeco's, follow
+[Flashing udeco firmware](docs/deco/flashing.md) (Deco X20 V2 only; it
+needs a UniFi controller). The steps below instead run the agent on
+TP-Link's firmware. You need root SSH on each unit; how to get it is out of
+scope here.
 
 1. **Configure.** `/tp_data/udeco/udeco-ap.json` on the unit, for example:
 
@@ -360,14 +364,18 @@ driver) and `udeco_rl-jio-jcow414.ko.gz` (speed limits).
 built from TP-Link's stock image, which is downloaded at build time and
 pinned by its SHA-256. A release publishes:
 
-- `udeco-fw-deco-x20-<tag>.bin`, flashable through CFE;
+- `udeco-fw-deco-x20-<tag>.bin`, flashed through the Deco's recovery mode
+  ([how to flash it](docs/deco/flashing.md): X20 V2 only, and it needs a
+  UniFi controller);
 - `udeco-ap-deco-x20-armv7.gz`, the agent for a unit kept on stock firmware;
 - a signed manifest for each (`.manifest.json`, `.manifest.json.sig`).
 
 The image files go to the repository named by `FIRMWARE_RELEASE_REPO`
 (by default this one); the agent's files always stay in this one. Only a
-tag is signed, and every image bakes in the owner's rescue keys from
-`firmware/deco-x20/rescue_authorized_keys.pub` (a tag fails without one).
+tag is signed. An image released to a private repository bakes in the
+owner's rescue keys from `firmware/deco-x20/rescue_authorized_keys.pub` (a
+tag fails without one); an image released to a public one carries no one's
+keys, and each owner adds theirs in `/tp_data/udeco/rescue_authorized_keys`.
 The release key, the CI secrets and why a private release repository is
 better (the image holds TP-Link's proprietary code) are in
 [packaging/deco](packaging/deco/README.md#firmware-releases).
@@ -376,8 +384,8 @@ In the image, the agent is the build-tag `udecofw` build: it behaves as a
 UniFi AP's own software, with no TP-Link stack to hand back to. The design,
 what is built, and what stays gated until a bench unit proves it (the
 on-unit flash write, `abSlotSwitchVerified`) are in the
-[firmware design](docs/deco/firmware-design.md). No image has been flashed
-to a unit yet.
+[firmware design](docs/deco/firmware-design.md). Three X20 V2 units run it
+(since 1 Dec 2026, v0.3.9's last release candidate).
 
 ## Second platform: JioFiber JCOW414
 

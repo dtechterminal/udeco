@@ -15,6 +15,28 @@ How sure each feature is:
 
 ## Unreleased
 
+## v0.3.9 (2026-12-01)
+
+**The first udeco firmware release.** `udeco-fw-deco-x20-v0.3.9.bin`
+replaces TP-Link's firmware on a Deco X20 and makes it a UniFi access
+point. Read [how to flash it](https://github.com/dtechterminal/udeco/blob/v0.3.9/docs/deco/flashing.md)
+first:
+
+- **Deco X20 V2 only.** Do not flash any other hardware version or model.
+- **It needs a UniFi Network controller.** The unit has no Wi-Fi of its
+  own, no web page and no TP-Link app support until a controller adopts it.
+  Every unit needs an Ethernet uplink: TP-Link's wireless mesh is gone.
+- **Flash it through the Deco's recovery mode:** hold the reset button
+  while plugging the power in until the LED blinks green, then upload the
+  image at http://192.168.0.1 from a computer cabled straight to the Deco.
+- The image holds no one's SSH keys; add yours after adoption (the guide
+  says how). It contains TP-Link's proprietary kernel, drivers and most of
+  its root filesystem.
+
+Tested on three Deco X20 V2 units (TP-Link 1.3.0 Build 20250912 base) with
+UniFi Network 11.1.50 on a UniFi Cloud Gateway.
+
+
 A gateway outage can no longer leave the Decos dark and stuck in takeover.
 
 - **Before:** when the UCG lost its fibre, TP-Link's smartipd (kept as the
@@ -566,13 +588,15 @@ Review fixes to the rescue SSH, the boot watchdog and the event log:
   agent holds no lease, so the agent's client removes it at its first bind
   when the new lease is another address, also when the file appears while
   the client runs without a lease.
-- **udeco firmware takes over about 50 s sooner after a boot.** The boot
+- **udeco firmware takes over about 30 s sooner after a boot.** The boot
   gate held the agent (no inform, no Wi-Fi of the controller's) until
   120 s of uptime, a margin for TP-Link's whole stock boot. On udeco
-  firmware TP-Link's markers are all there about 60 s into boot (measured
-  on Bedroom), so the firmware build opens on the markers and the end of
+  firmware TP-Link's markers are all there about 78 s into boot (measured
+  on Bedroom: `done_boot` at 42 s, `wifi_set_done` and the end of the boot
+  chain at 72 s, `acsd2_channel_select_done` at 78 s), so the firmware build opens on the markers and the end of
   the boot chain once 3 checks in a row (15 s) agree, with a 30 s floor;
-  the stock deployment keeps 120 s. The gate's open event now names the
+  the stock deployment keeps 120 s. Two reboots of Bedroom: the gate opened at
+  93 s and 92 s (124 s before) and Wi-Fi came up at 98 s and 97 s (130 s). The gate's open event now names the
   uptime each marker was first seen at, so every boot measures itself.
   wanDetection, whose boot work (the Ethernet ports into br-lan) is done
   by then, is stopped with TP-Link's other daemons, as on stock firmware.
@@ -675,6 +699,16 @@ read failure with two key files, the back-off session's key removal and
 cap, pre-login eviction against a reconnecting host, a flapping server,
 quoted and mistyped config keys, the kernel's secondary rule, and end
 events by kind. Not yet run on a unit.
+
+### Downloads
+
+| File | For | Install with |
+|---|---|---|
+| `udeco-fw-deco-x20-v0.3.9.bin` | TP-Link Deco X20 V2: udeco firmware, replacing TP-Link's | the Deco's recovery mode ([docs/deco/flashing.md](https://github.com/dtechterminal/udeco/blob/v0.3.9/docs/deco/flashing.md)) |
+| `udeco-ap-deco-x20-linux-armv7` and `.gz` | TP-Link Deco X20 V2 kept on TP-Link's firmware (Broadcom, armv7) | `deploy/deco-ap.sh` |
+| `udeco-ap-jio-jcow414-linux-mipsle` and `.gz` | JioFiber JCOW414 (MediaTek, mipsle) | `deploy/jio-ap.sh` |
+| `mt7603roam-jio-jcow414.ko.gz` | optional: the JCOW414's 2.4 GHz driver with WPA3 and 802.11r/k/v | `deploy/jio-ap.sh --driver FILE` |
+| `udeco_rl-jio-jcow414.ko.gz` | optional: the JCOW414's speed-limit module (`"rate_limits": true`) | `deploy/jio-ap.sh --rate-limit-module FILE` |
 
 ## v0.3.8 (2026-11-29)
 

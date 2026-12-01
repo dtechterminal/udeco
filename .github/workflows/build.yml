@@ -192,14 +192,42 @@ jobs:
           fi
           echo "version=$v" >>"$GITHUB_OUTPUT"
           echo "created=$(TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)" >>"$GITHUB_OUTPUT"
+      # whose rescue keys the image carries follows who can download it.
+      # A public firmware repository: none (UDECO_NO_RESCUE_KEYS), since
+      # the owner's keys (firmware/deco-x20/rescue_authorized_keys.pub)
+      # would let the maintainer into every unit flashed with it; each
+      # owner adds theirs in /tp_data/udeco/rescue_authorized_keys. A
+      # private one: the owner's, and a tag fails without them, the floor
+      # a factory reset cannot remove. A tag needs the answer; any other
+      # build that cannot read the repository (a fork's pull request
+      # has no FIRMWARE_RELEASE_TOKEN) builds as for a public one.
+      - name: rescue keys
+        id: keys
+        env:
+          GH_TOKEN: ${{ secrets.FIRMWARE_RELEASE_TOKEN || github.token }}
+          FW_REPO: ${{ vars.FIRMWARE_RELEASE_REPO || github.repository }}
+        run: |
+          set -u
+          if vis=$(gh api "repos/$FW_REPO" --jq .visibility); then
+            echo "firmware repository $FW_REPO: $vis"
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "::error::cannot read $FW_REPO's visibility, so cannot tell whose rescue keys the image may carry"
+            exit 1
+          else
+            echo "::warning::cannot read $FW_REPO's visibility: building with no rescue keys"
+            vis=unknown
+          fi
+          if [ "$vis" = private ]; then
+            echo "owner=1" >>"$GITHUB_OUTPUT"
+          else
+            echo "owner=" >>"$GITHUB_OUTPUT"
+          fi
       - name: build the image
         env:
           STOCK_FW_URL: ${{ vars.STOCK_FW_URL }}
           UDECO_VERSION: ${{ steps.version.outputs.version }}
-          # a release image must carry the owner's rescue keys
-          # (firmware/deco-x20/rescue_authorized_keys.pub): the floor a
-          # factory reset cannot remove
-          UDECO_REQUIRE_RESCUE_KEYS: ${{ github.ref_type == 'tag' && '1' || '' }}
+          UDECO_NO_RESCUE_KEYS: ${{ steps.keys.outputs.owner != '1' && '1' || '' }}
+          UDECO_REQUIRE_RESCUE_KEYS: ${{ github.ref_type == 'tag' && steps.keys.outputs.owner == '1' && '1' || '' }}
         # --no-stock-agent: the stock-deployment agent is the build job's
         # artifact above; ci-build.sh builds the udecofw agent itself
         run: bash tools/deco-fw/ci-build.sh --no-stock-agent "$RUNNER_TEMP/fw"
