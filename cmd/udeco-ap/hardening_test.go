@@ -380,6 +380,10 @@ func TestFailedCfgRetriedAfterBackoff(t *testing.T) {
 	h.ctl.queue(strings.ReplaceAll(provisionReply(cfg2), "c1", "c2"))
 	eventually(t, "failed apply", func() bool { return h.rec.count("apply") >= 2 })
 	eventually(t, "the controller's queue drained", func() bool { return h.ctl.pending() == 0 })
+	// the failure's time is taken after the apply returns: the clock moves
+	// only once it is recorded (on a slow runner the fake apply's count
+	// came first, and the backoff then ran from the later time)
+	eventually(t, "the failure recorded", func() bool { return h.a.cfgs.failedCount() == 1 })
 
 	// informs go on (no resend): before the backoff, no retry
 	clk.add(cfgRetryDelay(1) - time.Second)
@@ -1043,4 +1047,11 @@ func TestGateSeen(t *testing.T) {
 	if got := s.String(); got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
+}
+
+// failedCount is the failures recorded in a row (tests).
+func (t *cfgTrack) failedCount() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.fails
 }
