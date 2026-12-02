@@ -15,6 +15,17 @@ How sure each feature is:
 
 ## Unreleased
 
+## v0.3.12 (2026-12-02)
+
+Two fixes for Decos on udeco firmware: updates can now be installed from
+the Network app, when you choose, and Device SSH answers on port 22.
+
+The image (`udeco-fw-deco-x20-v0.3.12.bin`) goes on by hand once, the way
+earlier versions did: recovery mode, or `bcm_flasher` from a shell (see
+[how to flash it](https://github.com/dtechterminal/udeco/blob/v0.3.12/docs/deco/flashing.md)).
+Later releases can then be installed from the Network app. **Deco X20 V2
+only**, and it **needs a UniFi Network controller**.
+
 ### Deco X20
 
 - **Built: updates from the Network app, when you choose.** A unit on
@@ -35,6 +46,17 @@ How sure each feature is:
   a carried-over 2222 to 22 at start-up and logs it; a port set on purpose
   is kept. Bedroom moved to 22 by hand on 2026-12-02 (Device SSH login
   for the site user on 22 verified from the LAN).
+
+### Downloads
+
+| File | For | Install with |
+|---|---|---|
+| `udeco-fw-deco-x20-v0.3.12.bin` | TP-Link Deco X20 V2: udeco firmware, replacing TP-Link's | the Deco's recovery mode, or `bcm_flasher` ([docs/deco/flashing.md](https://github.com/dtechterminal/udeco/blob/v0.3.12/docs/deco/flashing.md)) |
+| `udeco-ap-deco-x20-linux-armv7` and `.gz` | TP-Link Deco X20 V2 kept on TP-Link's firmware (Broadcom, armv7) | `deploy/deco-ap.sh` |
+| `udeco-ap-jio-jcow414-linux-mipsle` and `.gz` | JioFiber JCOW414 (MediaTek, mipsle) | `deploy/jio-ap.sh` |
+| `mt7603roam-jio-jcow414.ko.gz` | optional: the JCOW414's 2.4 GHz driver with WPA3, 802.11r/k/v and per-client TX retries | `deploy/jio-ap.sh --driver FILE` |
+| `udeco_rl-jio-jcow414.ko.gz` | optional: the JCOW414's speed-limit module (`"rate_limits": true`) | `deploy/jio-ap.sh --rate-limit-module FILE` |
+| `udeco_txstat-jio-jcow414.ko.gz` | optional: the JCOW414's 5 GHz per-client TX retries | `deploy/jio-ap.sh --txstat-module FILE` |
 
 ## v0.3.11 (2026-12-02)
 
