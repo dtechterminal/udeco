@@ -141,7 +141,15 @@ func (c *Collector) collectRadio(ctx context.Context, rs radioStatic, devs []str
 				st.VHT = false // Broadcom's 2.4 GHz VHT rates are not 802.11ac
 			}
 		}
-		c.fixRxRates(rs.name, vap.Stations, now, rxSeenNow) // rxrate.go
+		var rep map[string]int
+		if len(vap.Stations) > 0 {
+			// the data frames' rate since the last collection; a driver
+			// without rx_report (or an error) leaves sta_info's reading
+			if out, err := c.wl(ctx, v.name, "rx_report", "-comma", "-noidle"); err == nil {
+				rep = parseRxReport(out)
+			}
+		}
+		c.fixRxRates(rs.name, vap.Stations, rep, now, rxSeenNow) // rxrate.go
 		r.VAPs = append(r.VAPs, vap)
 	}
 	c.pruneRxRates(rs.name, rxSeenNow)

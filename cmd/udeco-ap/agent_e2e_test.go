@@ -283,6 +283,11 @@ func (u *e2eUnit) mutating() []string {
 				"interference", "interference_override", "dhcp_unicast", "wnm", "spect", "dfs_status", "chan_info"}, c[3]) {
 				continue
 			}
+			// the collector's per-station rx counters (wl/rxrate.go):
+			// cleared on read, nothing changed on the radio
+			if strings.Join(c[3:], " ") == "rx_report -comma -noidle" {
+				continue
+			}
 		case "ebtables":
 			if len(c) == 3 && c[1] == "-L" || len(c) == 5 && c[1] == "-t" && c[3] == "-L" {
 				continue

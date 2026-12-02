@@ -25,6 +25,7 @@ var readOnly = map[string]bool{
 	"chanspec": true, "noise": true, "txpwr_target_max": true, "chanim_stats us": true,
 	"bss": true, "dwds": true, "ssid": true, "wpa_auth": true, "sta_info all": true,
 	"bw_cap 2g": true, "bw_cap 5g": true, // with only the band, a getter
+	"rx_report -comma -noidle": true, // per-station rx counters (clear on read, nothing changed on the radio)
 }
 
 func checkReadOnly(t *testing.T, calls []string) {
@@ -115,13 +116,14 @@ func TestCollect(t *testing.T) {
 		t.Errorf("wl02 has %d stations", n)
 	}
 
-	// exec budget: 8 radio getters + 3 sta_info on a cached collection
+	// exec budget: 8 radio getters + 3 sta_info + 3 rx_report on a cached
+	// collection
 	before := len(fr.callList())
 	if _, err := c.Collect(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(fr.callList()) - before; n != 11 {
-		t.Errorf("second Collect ran %d wl calls, want 11: %v", n, fr.callList()[before:])
+	if n := len(fr.callList()) - before; n != 14 {
+		t.Errorf("second Collect ran %d wl calls, want 14: %v", n, fr.callList()[before:])
 	}
 }
 
