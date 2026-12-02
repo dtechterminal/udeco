@@ -182,6 +182,15 @@ func (sc *scanner) informed(good bool) (due bool, sent []string) {
 	return due, sent
 }
 
+// addOff folds an off-channel listen into scan_table: what it heard is
+// kept offScanKeep (offscan.go), what the band held is kept as addBSS
+// keeps it, and a network the listen's channel no longer has goes.
+func (sc *scanner) addOff(band string, res apstate.ScanResult) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	sc.results[band] = apstate.KeepOff(sc.results[band], res, keepSeen, offScanKeep)
+}
+
 // addBSS folds a scan's neighbour list into scan_table (KeepSeen).
 func (sc *scanner) addBSS(band string, res apstate.ScanResult) {
 	sc.mu.Lock()

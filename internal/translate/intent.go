@@ -35,6 +35,10 @@ type Intent struct {
 	// DFSReset: the controller's nightly dfs-reset cron job (cron.go);
 	// nil = not sent.
 	DFSReset *DailyTime
+	// ElevenKScan: the controller's nightly 11k-scan cron job (cron.go),
+	// run as a full off-channel rotation (cmd/udeco-ap offscan.go); nil =
+	// none.
+	ElevenKScan *DailyTime
 }
 
 // RadioIntent is one radio (radio.N plus its stamgr and bandsteering
@@ -238,7 +242,7 @@ func IntentFrom(cfg Cfg) (Intent, []string) {
 	in.LED = intentLED(cfg, &nb)
 	in.Syslog = intentSyslog(cfg, &nb)
 	in.SSHD = SSHD(cfg)
-	in.DFSReset = intentDFSReset(cfg, &nb)
+	in.DFSReset, in.ElevenKScan = intentCron(cfg, &nb)
 	classifyKeys(cfg, phyBand, skipped, &nb)
 	devnameNotes(cfg, &nb) // devname.go
 	sectionNotes(cfg, &nb)
@@ -1439,7 +1443,7 @@ func sectionNotes(cfg Cfg, nb *noteList) {
 		case "pathmon":
 			pathmonNotes(cfg, nb) // run by the agent (internal/pathmon)
 		case "cron":
-			// the dfs-reset job is run by the agent, the rest noted (cron.go)
+			// the dfs-reset and 11k-scan jobs are run by the agent, the rest noted (cron.go)
 		case "snmp", "mdns_sd":
 			// run by the agent, which logs its own notes: the SNMP agent
 			// (internal/snmpagent, cmd/udeco-ap/snmp.go) and the mDNS

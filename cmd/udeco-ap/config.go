@@ -322,6 +322,11 @@ type Config struct {
 	// releases are checked; "" = defaultUpdateRepo. Releases there must be
 	// signed with the key built into the agent.
 	UpdateRepo string `json:"update_repo,omitempty"`
+	// OffScanS is the seconds between two off-channel listens of the
+	// background neighbour scan (offscan.go: one channel of one band,
+	// about 110 ms off the radio's channel); range and default:
+	// offScanKey.
+	OffScanS int `json:"offscan_s,omitempty"`
 	// UpdateCheckS is how often the latest release is checked (with
 	// ±10 % jitter). Seconds; range and default: updateCheckKey.
 	UpdateCheckS int `json:"update_check_s,omitempty"`
@@ -581,6 +586,9 @@ func (c *Config) checkPorts() error {
 		return nil
 	}
 	if err := portsConfirmKey.check(c.PortsConfirmS); err != nil {
+		return err
+	}
+	if err := offScanKey.check(c.OffScanS); err != nil {
 		return err
 	}
 	if err := portsLossKey.check(c.PortsLossS); err != nil {

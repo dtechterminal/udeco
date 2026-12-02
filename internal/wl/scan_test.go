@@ -187,7 +187,7 @@ func (f runnerFunc) Run(ctx context.Context, name string, args ...string) ([]byt
 func TestHomeScan(t *testing.T) {
 	c, fr, _ := newTestCollector(t)
 	fr.set("wl -i wl0 chanspec", response{out: "9 (0x1009)\n"})
-	fr.set("wl -i wl0 scan -t passive -p 110 -c 9", response{})
+	fr.set("wl -i wl0 scan -t passive -p 220 -c 9", response{})
 	fr.set("wl -i wl0 scanresults", response{out: string(fixture(t, "wl_-i_wl0_scanresults_populated.txt"))})
 	res, err := c.HomeScan(context.Background(), "ng")
 	if err != nil {
@@ -212,5 +212,45 @@ func TestHomeScan(t *testing.T) {
 		if strings.HasPrefix(call, "wl -i wl0 scan") {
 			t.Errorf("scanned without a home channel: %s", call)
 		}
+	}
+}
+
+// OffScan listens passively on the one channel asked for (110 ms), never
+// on the home channel (the home listen's), and never without a readable
+// chanspec; HomeChannel is the radio's control channel.
+func TestOffScan(t *testing.T) {
+	c, fr, _ := newTestCollector(t)
+	fr.set("wl -i wl0 chanspec", response{out: "9 (0x1009)\n"})
+	fr.set("wl -i wl0 scan -t passive -p 110 -c 1", response{})
+	fr.set("wl -i wl0 scanresults", response{out: string(fixture(t, "wl_-i_wl0_scanresults_populated.txt"))})
+	if ch, err := c.HomeChannel(context.Background(), "ng"); err != nil || ch != 9 {
+		t.Fatalf("HomeChannel %d, %v", ch, err)
+	}
+	res, err := c.OffScan(context.Background(), "ng", 1)
+	if err != nil || res.Band != "ng" || len(res.BSS) == 0 {
+		t.Fatalf("OffScan: %+v, %v", res, err)
+	}
+	var scans []string
+	for _, call := range fr.callList() {
+		if strings.HasPrefix(call, "wl -i wl0 scan ") || call == "wl -i wl0 scan" {
+			scans = append(scans, call)
+		}
+	}
+	if len(scans) != 1 || scans[0] != "wl -i wl0 scan -t passive -p 110 -c 1" {
+		t.Errorf("scans %q, want one passive 110 ms listen on channel 1", scans)
+	}
+	for _, bad := range []int{9, 0} {
+		n := len(fr.callList())
+		if _, err := c.OffScan(context.Background(), "ng", bad); err == nil {
+			t.Errorf("channel %d: no error", bad)
+		}
+		for _, call := range fr.callList()[n:] {
+			if strings.HasPrefix(call, "wl -i wl0 scan ") {
+				t.Errorf("channel %d: scanned: %s", bad, call)
+			}
+		}
+	}
+	if _, err := c.OffScan(context.Background(), "xx", 1); err == nil {
+		t.Error("no radio for the band: no error")
 	}
 }

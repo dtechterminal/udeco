@@ -36,6 +36,10 @@ type BSS struct {
 	AgeMs       int
 	Security    string
 	Seen        time.Time // when a scan last returned it (zero: the result's Time)
+	// Keep: how long KeepSeen carries it after Seen when a later scan
+	// misses it, when longer than KeepSeen's own keep (KeepOff: a network
+	// heard off-channel, which the own-channel listen never hears again).
+	Keep time.Duration
 }
 
 // ChanSurvey is one `iw survey dump` entry.
@@ -431,9 +435,18 @@ func KeepSeen(old, cur ScanResult, keep time.Duration) ScanResult {
 		if b.Seen.IsZero() {
 			b.Seen = old.Time
 		}
-		if !have[b.BSSID] && cur.Time.Sub(b.Seen) < keep {
+		if !have[b.BSSID] && cur.Time.Sub(b.Seen) < max(keep, b.Keep) {
 			cur.BSS = append(cur.BSS, b)
 		}
 	}
 	return cur
+}
+
+// KeepOff folds an off-channel listen into the band's result: what it
+// heard is carried offKeep (BSS.Keep), the rest as KeepSeen carries it.
+func KeepOff(old, cur ScanResult, keep, offKeep time.Duration) ScanResult {
+	for i := range cur.BSS {
+		cur.BSS[i].Keep = offKeep
+	}
+	return KeepSeen(old, cur, keep)
 }

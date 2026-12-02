@@ -15,6 +15,56 @@ How sure each feature is:
 
 ## Unreleased
 
+## v0.3.13 (2026-12-03)
+
+Two fixes for the Deco X20, both found comparing it with real UniFi APs:
+the neighbour networks in the Network app's AirView, and the clients'
+uplink rate.
+
+A unit on v0.3.12 installs it from the Network app: the custom firmware
+upgrade with the link to `udeco-fw-deco-x20-v0.3.13.bin` (its event log
+gives the link). Earlier versions take it by hand, the way they took
+v0.3.12 ([how to flash it](https://github.com/dtechterminal/udeco/blob/v0.3.13/docs/deco/flashing.md)).
+**Deco X20 V2 only**, and it **needs a UniFi Network controller**.
+
+### Deco X20
+
+- **Built: neighbour networks on every channel, as a real AP reports
+  them.** AirView's Broadcasts chart showed one 5 GHz network out of the 75
+  the controller had seen that day. The controller lists a neighbour only
+  for about an hour after an AP heard it, and the Decos listened on their
+  own channel only, where on 5 GHz there was often nobody. Now every
+  `offscan_s` (180 s) each radio also listens for 110 ms on one other
+  channel, the channels where networks were heard every other time, and
+  informs at once after a listen that heard something, as a real AP does
+  after a scan. The controller's nightly `11k-scan` job, skipped until
+  now, runs a full rotation of both bands. A band whose clients move more
+  than about 0.5 Mbit/s waits; DFS channels are only listened on. On
+  Bedroom (2026-12-03) the live list went from 7 to 16 networks on
+  2.4 GHz and from 0 to every 5 GHz network it can hear (3); each listen
+  delayed one client reply to 100-500 ms, nothing lost. The listen on the
+  own channel is 220 ms now (110 ms missed some 2.4 GHz networks).
+- **Fixed: idle clients still showed 6 Mbps (or 1 Mbps) uplink.** v0.3.11
+  used a data rate seen in the last 10 min, but the driver shows only the
+  last frame's rate, and an idle client's last frame is nearly always a
+  keep-alive at a basic rate. The agent now reads the driver's
+  per-client receive report (`wl rx_report`) at every inform, which lists
+  the data frames since the last read and their rate, and keeps the last
+  data rate for as long as the client stays associated, as a UniFi AP
+  does. On Bedroom a 2.4 GHz device went from 1 to 65 Mbps; the 5 GHz
+  phone and laptop show 325 Mbps.
+
+### Downloads
+
+| File | For | Install with |
+|---|---|---|
+| `udeco-fw-deco-x20-v0.3.13.bin` | TP-Link Deco X20 V2: udeco firmware, replacing TP-Link's | the Network app's custom firmware upgrade (from v0.3.12), or recovery mode / `bcm_flasher` ([docs/deco/flashing.md](https://github.com/dtechterminal/udeco/blob/v0.3.13/docs/deco/flashing.md)) |
+| `udeco-ap-deco-x20-linux-armv7` and `.gz` | TP-Link Deco X20 V2 kept on TP-Link's firmware (Broadcom, armv7) | `deploy/deco-ap.sh` |
+| `udeco-ap-jio-jcow414-linux-mipsle` and `.gz` | JioFiber JCOW414 (MediaTek, mipsle) | `deploy/jio-ap.sh` |
+| `mt7603roam-jio-jcow414.ko.gz` | optional: the JCOW414's 2.4 GHz driver with WPA3, 802.11r/k/v and per-client TX retries | `deploy/jio-ap.sh --driver FILE` |
+| `udeco_rl-jio-jcow414.ko.gz` | optional: the JCOW414's speed-limit module (`"rate_limits": true`) | `deploy/jio-ap.sh --rate-limit-module FILE` |
+| `udeco_txstat-jio-jcow414.ko.gz` | optional: the JCOW414's 5 GHz per-client TX retries | `deploy/jio-ap.sh --txstat-module FILE` |
+
 ## v0.3.12 (2026-12-02)
 
 Two fixes for Decos on udeco firmware: updates can now be installed from

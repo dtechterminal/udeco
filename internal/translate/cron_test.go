@@ -38,6 +38,26 @@ func TestIntentDFSReset(t *testing.T) {
 	}
 }
 
+// The controller's nightly 11k-scan job (sent with every 802.11k WLAN, as
+// on the D Tech Terminal site: "0 4 * * *") is carried as
+// Intent.ElevenKScan, next to dfs-reset, and no longer noted as not run.
+func TestIntentElevenKScan(t *testing.T) {
+	cfg := "cron.status=enabled\ncron.1.status=enabled\ncron.1.user=v3qcsDiR\n" +
+		"cron.1.job.1.status=enabled\ncron.1.job.1.schedule=0 4 * * *\ncron.1.job.1.cmd=syswrapper.sh 11k-scan\n" +
+		"cron.1.job.2.status=enabled\ncron.1.job.2.schedule=0 2 * * *\ncron.1.job.2.cmd=syswrapper.sh dfs-reset\n"
+	in, notes := IntentFromCfg(cfg)
+	if in.ElevenKScan == nil || *in.ElevenKScan != (DailyTime{4, 0}) || in.DFSReset == nil || *in.DFSReset != (DailyTime{2, 0}) {
+		t.Fatalf("11k-scan %+v dfs-reset %+v", in.ElevenKScan, in.DFSReset)
+	}
+	if all := strings.Join(notes, "\n"); strings.Contains(all, "11k-scan") {
+		t.Errorf("11k-scan still noted: %q", notes)
+	}
+	in, notes = IntentFromCfg(strings.Replace(cfg, "0 4 * * *", "*/30 * * * *", 1))
+	if in.ElevenKScan == nil || *in.ElevenKScan != (DailyTime{4, 0}) || !strings.Contains(strings.Join(notes, "\n"), "11k-scan schedule") {
+		t.Errorf("odd schedule: %+v %q", in.ElevenKScan, notes)
+	}
+}
+
 // radio.N.blklst: the channels the controller keeps the radio's automatic
 // channel off.
 func TestIntentBlockedChannels(t *testing.T) {

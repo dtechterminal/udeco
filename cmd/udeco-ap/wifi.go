@@ -376,6 +376,7 @@ func (a *agent) provision(ctx context.Context, pv provision) {
 	defer a.portsApply(ctx, "system_cfg "+pv.hash)
 	w.users, w.usersSet = in.Users, true
 	w.dfsReset = in.DFSReset
+	a.offs.setElevenK(in.ElevenKScan) // offscan.go
 	a.syncUsers(w.users, true)
 	full = a.radsecProvision(ctx, full, in) // RADIUS over TLS through the local proxy (radsec.go)
 	// WLAN schedules: the SSIDs off now are applied disabled (schedule.go).

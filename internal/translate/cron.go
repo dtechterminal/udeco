@@ -11,14 +11,19 @@ import (
 // DailyTime is a time of day (local).
 type DailyTime struct{ Hour, Minute int }
 
-// intentDFSReset finds the controller's dfs-reset cron job (cron.N.job.M
-// with cmd "syswrapper.sh dfs-reset", schedule "0 2 * * *" as sent to a
-// U6 Pro): the 5 GHz radio goes back to the controller's DFS channel it
-// left for radar (internal/bcmwifi dfs.go). Other cron jobs are noted, not
-// run.
-func intentDFSReset(cfg Cfg, nb *noteList) *DailyTime {
+// intentCron finds the controller's cron jobs the agent runs (cron.N.job.M,
+// cmd and schedule as sent to a U6 Pro):
+//   - "syswrapper.sh dfs-reset" ("0 2 * * *"): the 5 GHz radio goes back to
+//     the controller's DFS channel it left for radar (internal/bcmwifi
+//     dfs.go);
+//   - "syswrapper.sh 11k-scan" ("0 4 * * *"): the 802.11k neighbour scan,
+//     run as a full rotation of the agent's off-channel listen
+//     (cmd/udeco-ap offscan.go).
+//
+// Other cron jobs are noted, not run.
+func intentCron(cfg Cfg, nb *noteList) (dfsReset, elevenK *DailyTime) {
 	if cfg["cron.status"] == "disabled" {
-		return nil
+		return nil, nil
 	}
 	var jobs []string
 	for k := range cfg {
@@ -27,24 +32,32 @@ func intentDFSReset(cfg Cfg, nb *noteList) *DailyTime {
 		}
 	}
 	sort.Strings(jobs)
-	var out *DailyTime
 	for _, j := range jobs {
 		n, _, _ := strings.Cut(strings.TrimPrefix(j, "cron."), ".")
 		if cfg["cron."+n+".status"] == "disabled" || cfg[j+".status"] == "disabled" {
 			continue
 		}
-		if !strings.Contains(cfg[j+".cmd"], "dfs-reset") {
-			nb.addf("%s: cron job %q not run", j, cfg[j+".cmd"])
+		cmd := cfg[j+".cmd"]
+		var name string
+		var def DailyTime
+		var out **DailyTime
+		switch {
+		case strings.Contains(cmd, "dfs-reset"):
+			name, def, out = "dfs-reset", DailyTime{2, 0}, &dfsReset
+		case strings.Contains(cmd, "11k-scan"):
+			name, def, out = "11k-scan", DailyTime{4, 0}, &elevenK
+		default:
+			nb.addf("%s: cron job %q not run", j, cmd)
 			continue
 		}
 		t, ok := dailyAt(cfg[j+".schedule"])
 		if !ok {
-			nb.addf("%s: dfs-reset schedule %q is not a daily time: run at 02:00", j, cfg[j+".schedule"])
-			t = DailyTime{2, 0}
+			nb.addf("%s: %s schedule %q is not a daily time: run at %02d:%02d", j, name, cfg[j+".schedule"], def.Hour, def.Minute)
+			t = def
 		}
-		out = &t
+		*out = &t
 	}
-	return out
+	return dfsReset, elevenK
 }
 
 // dailyAt reads a crontab schedule "M H * * *".

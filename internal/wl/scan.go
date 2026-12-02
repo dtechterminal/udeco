@@ -30,7 +30,78 @@ func (c *Collector) Scan(ctx context.Context, band string) (*apstate.ScanResult,
 }
 
 // homeDwell: the passive listen on the radio's own channel (HomeScan).
-const homeDwell = "110"
+// 220 ms catches every beacon on the channel (a beacon every 102.4 ms):
+// on Bedroom's 2.4 GHz channel 1, 110 ms heard 4-7 of the 7 networks, 220
+// ms all 7 every time, and its clients' latency did not move on either band
+// (300 pings every 50 ms, max 4.6 ms, 2026-12-02). The radio stays on its
+// channel, so its clients are not disturbed.
+const homeDwell = "220"
+
+// offDwell: the passive listen on another channel (OffScan), one beacon
+// interval. The radio leaves its channel for about that long: a client
+// pinged every 50 ms saw one reply delayed to 100-500 ms (no loss) per
+// listen on Bedroom (2026-12-02), as with a real AP's background scan.
+const offDwell = "110"
+
+// OffScan listens passively on one channel other than the radio's own
+// (`wl -i <radio> scan -t passive -p 110 -c <channel>`): the radio leaves
+// its channel for about 110 ms, and never transmits there (a DFS channel
+// is only listened on, as a real AP's background scan does). It is the
+// agent's equivalent of a UniFi AP's background neighbour scan (offscan.go
+// in cmd/udeco-ap): the neighbours on other channels, which the own-channel
+// listen never hears, reach scan_table. An error when channel is the
+// radio's own or not one of the band's (the caller rotates over Channels).
+func (c *Collector) OffScan(ctx context.Context, band string, channel int) (*apstate.ScanResult, error) {
+	if channel <= 0 {
+		return nil, fmt.Errorf("wl: off-channel listen: no channel")
+	}
+	var offErr error
+	res, err := c.scan(ctx, band, func(radio string) []string {
+		out, err := c.wl(ctx, radio, "chanspec")
+		if err != nil {
+			offErr = err
+			return nil
+		}
+		cs, ok := parseChanspecHex(string(out))
+		if !ok {
+			offErr = fmt.Errorf("wl -i %s chanspec: %q not understood", radio, strings.TrimSpace(string(out)))
+			return nil
+		}
+		if cs.Control == channel {
+			offErr = fmt.Errorf("wl: channel %d is %s's own: the home listen covers it", channel, radio)
+			return nil
+		}
+		return []string{"scan", "-t", "passive", "-p", offDwell, "-c", strconv.Itoa(channel)}
+	})
+	if offErr != nil {
+		return nil, offErr
+	}
+	return res, err
+}
+
+// HomeChannel is the radio's control channel on band (`wl chanspec`), for
+// a caller that rotates OffScan over the other channels.
+func (c *Collector) HomeChannel(ctx context.Context, band string) (int, error) {
+	st, err := c.static(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, r := range st.radios {
+		if r.band != band {
+			continue
+		}
+		out, err := c.wl(ctx, r.name, "chanspec")
+		if err != nil {
+			return 0, err
+		}
+		cs, ok := parseChanspecHex(string(out))
+		if !ok {
+			return 0, fmt.Errorf("wl -i %s chanspec: %q not understood", r.name, strings.TrimSpace(string(out)))
+		}
+		return cs.Control, nil
+	}
+	return 0, fmt.Errorf("wl: no radio for band %q", band)
+}
 
 // HomeScan listens passively on the radio's own control channel only
 // (`wl -i <radio> scan -t passive -p 110 -c <channel>`): the radio never

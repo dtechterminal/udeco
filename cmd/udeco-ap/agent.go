@@ -362,6 +362,7 @@ type agent struct {
 	wifiBusy atomic.Bool
 
 	scans *scanner
+	offs  *offScan  // the background neighbour scan (offscan.go)
 	sta   staEvents // station events for the controller (staevents.go); loop goroutine
 	// radarQ: radar moves from the Wi-Fi worker for the controller
 	// (dfs.go)
@@ -462,7 +463,7 @@ func newAgent(cfg *Config, o options) (*agent, error) {
 	if o.now == nil {
 		o.now = time.Now
 	}
-	a := &agent{cfg: cfg, o: o, t: o.t, scans: newScanner(), wake: make(chan struct{}, 1),
+	a := &agent{cfg: cfg, o: o, t: o.t, scans: newScanner(), offs: newOffScan(), wake: make(chan struct{}, 1),
 		jobs: make(chan job, 32), adopt: make(chan device.AdoptRequest, 4), acks: make(chan string, 8)}
 	a.events = &eventLog{path: a.dev(filepath.Join(o.base, eventsFile)), lock: a.dev(filepath.Join(o.runDir, eventsLockFile)),
 		root: o.root, clock: o.now, logf: a.logf}
@@ -584,6 +585,7 @@ func (a *agent) run(parent context.Context) error {
 			go func() { defer a.bg.Done(); a.portsWatchLoop(ctx) }() // ports.go
 		}
 		a.startHomeListen(ctx)
+		a.startOffScan(ctx)     // offscan.go
 		a.startStaMonitor(ctx)  // staevents.go
 		a.startUplinkWatch(ctx) // uplink.go
 		a.startConnEvents(ctx)  // staconn.go
@@ -1170,6 +1172,7 @@ func (a *agent) fields(ctx context.Context) map[string]any {
 	s, err := a.collect(ctx)
 	if a.stale = err != nil; !a.stale {
 		a.readAt = readAt
+		a.offs.noteTraffic(s) // offscan.go: a band moving data waits
 	}
 	if err != nil {
 		if err.Error() != a.collectErr {
