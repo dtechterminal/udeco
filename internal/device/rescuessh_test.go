@@ -291,6 +291,15 @@ func TestRescueSSHPreLoginEvicted(t *testing.T) {
 		t.Fatalf("second session: %v", err)
 	}
 	defer c2.Close()
+	// the client's handshake ends at the server's auth success, a moment
+	// before the server takes c2 out of pending: until then c2 is still
+	// "not logged in" and c3 would evict it (seen on CI)
+	for r.LoggedIn() != 2 && time.Now().Before(deadline.Add(5*time.Second)) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := r.LoggedIn(); n != 2 {
+		t.Fatalf("LoggedIn %d, want 2", n)
+	}
 	if c3, err := rescueDial(r.Addr(), "root", ssh.PublicKeys(owner)); err == nil {
 		c3.Close()
 		t.Error("a logged-in session was closed for a new connection")
