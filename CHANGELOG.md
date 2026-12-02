@@ -53,14 +53,17 @@ How sure each feature is:
   client's transmit attempts and failed attempts (the hardware's
   per-station counts, which the driver reads every 500 ms, summed since
   the association). The agent reports them as UniFi's TX retries.
-- **Built:** per-client TX retries on 5 GHz with the new optional
+- **Verified:** per-client TX retries on 5 GHz with the new optional
   `udeco_txstat` kernel module (`udeco_txstat-jio-jcow414.ko.gz`,
   installed with `deploy/jio-ap.sh --txstat-module`). The MT7663 driver is
   built into Jio's kernel and keeps only each client's successes. The
   module asks the radio's firmware for each client's attempts and failures
   with the driver's own query, and patches nothing. It refuses to load on
   any other kernel. `start.sh` loads it once a boot and never again after a
-  failed load. 5 GHz clients now also report their TX packets.
+  failed load. 5 GHz clients now also report their TX packets. On the
+  unit, a 5 GHz test client at −76 dBm under load showed 6.1 % TX retries
+  in UniFi. The module was loaded by hand; the boot loader has not run on
+  the unit yet.
 - **Fixed:** clients on Jio's own 2.4 GHz driver, and on 5 GHz without the
   module, reported a measured 0 % TX retries. Those drivers have no
   per-client counts, so their clients now report none, and UniFi shows no

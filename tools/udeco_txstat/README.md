@@ -98,16 +98,21 @@ their failure rate stands for the whole. The agent
 Both counts only grow. When a client re-associates, the module's sums and
 the driver's count drop, and the agent starts counting again.
 
-## Still to check on the unit
+## Verified on the unit (2026-12-02)
 
-Run these with a client on 5 GHz and traffic to it:
+Test setup: the CI build of commit `e252d75`, loaded by hand on the
+Garage (JCOW414_R2.59.1). The client was a GL KVM (AIC8800, one stream)
+on 5 GHz channel 149 at −76 to −82 dBm. iperf3 sent 15–20 Mbit/s down to
+it from the UCG.
 
-1. Clear on read: `cat /proc/udeco_txstat` twice, a few seconds apart. If
-   `last_cnt` stays small (under one second of the client's packets) and
-   does not grow with time, the counts are cleared on read, as assumed. If
-   it grows between reads, they run from the association. In that case
-   the agent should use `last_cnt`/`last_fail` directly, not the scaling.
-2. `drv_succ` should grow by roughly the client's packets per second
-   (compare `ifconfig rai0` TX packets over the same time).
-3. Compare UniFi's TX retries % for the client with the ratio
-   `sum_fail / sum_cnt`.
+- `insmod` passed all four code checks. `rmmod` and a second `insmod`
+  were clean. A read with no clients gives the header only.
+- **Cleared on read: confirmed.** Reads 3 s apart gave `last_cnt` of
+  724–1209, about half a second of the client's packets, never
+  accumulating. `drv_succ` grew about 1450 a second. The driver's
+  successes plus the module's sampled successes came to about 5150 per
+  3 s, against 5300 on `rai0`'s `tx_packets`.
+- No query failed (`failed=0` over 28 queries).
+- UniFi showed the client with `tx_retries` 7897 and `wifi_tx_attempts`
+  121183, a TX retries figure of 6.1 %. The module's own sample was 6.4 %
+  (1106 / 16213).

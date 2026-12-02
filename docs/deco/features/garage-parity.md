@@ -405,7 +405,8 @@ apply to both platforms, as do the Deco keys this platform now takes:
   reports failed attempts as `tx_retries`, attempts as packets plus those
   (the WTBL does not tell a retried attempt from a final drop, so
   `wifi_tx_dropped` is 0).
-- **Garage, 5 GHz with `udeco_txstat` (built, not yet run on the unit):**
+- **Garage, 5 GHz with `udeco_txstat` (verified on the unit 2026-12-02,
+  module loaded by hand; the boot loader `txstat5g` not yet run there):**
   the MT7663 driver is Jio's, built into the kernel. Its firmware counts
   each station's attempts and failures, and the driver asks for them every
   second but keeps only the successes (`TotalTxSuccessCnt`); no `show`
@@ -417,9 +418,10 @@ apply to both platforms, as do the Deco keys this platform now takes:
   driver's success total beside its samples. It patches nothing, and it
   refuses to load on any kernel whose code at the symbols it uses is not
   the code it was written against. The firmware clears the counts as each
-  query reads them, so the module's reads are a sample of the station's
-  traffic: the agent scales the sampled failure rate onto the driver's
-  successes (`internal/mtkwifi/txstat.go`). Its clients report packets
+  query reads them (seen on the unit), so the module's reads are a sample
+  of the station's traffic: the agent scales the sampled failure rate onto
+  the driver's successes (`internal/mtkwifi/txstat.go`). A GL KVM at
+  −76 dBm under iperf3 showed 6.1 % TX retries in UniFi, the sample 6.4 %. Its clients report packets
   (successful MPDUs) and retries (failed attempts). Installed with
   `deploy/jio-ap.sh --txstat-module`, loaded once a boot by `start.sh`
   (`txstat5g`), never again after a failed load.
@@ -428,9 +430,8 @@ apply to both platforms, as do the Deco keys this platform now takes:
   UniFi shows none instead of 0 %. A driver without `staretry` is asked
   again every 10 minutes; the 5 GHz module's file is read at every
   reading.
-- **Unverified:** the patched driver and the 5 GHz module on the unit;
-  whether the MT7663 firmware's counts are cleared on read (the driver's
-  own success sum assumes so; the module README has the test); and whether
+- **Unverified:** the patched 2.4 GHz driver on the unit; the 5 GHz
+  module's boot loader (`start.sh txstat5g`) on the unit; and whether
   the WTBL's attempt count is per MPDU or per PPDU (an A-MPDU's
   subframes). The ratio is right either way only if both counts use the
   same unit.
