@@ -430,8 +430,14 @@ apply to both platforms, as do the Deco keys this platform now takes:
   UniFi shows none instead of 0 %. A driver without `staretry` is asked
   again every 10 minutes; the 5 GHz module's file is read at every
   reading.
-- **Unverified:** the patched 2.4 GHz driver on the unit; the 5 GHz
-  module's boot loader (`start.sh txstat5g`) on the unit; and whether
+- **Verified on the unit (2026-12-02):** the CI build of `mt7603roam` with
+  `staretry`, installed with `jio-ap.sh --driver` and swapped in live (the
+  drv2g steps by hand). `show staretry` printed every client, and UniFi
+  showed the four 2.4 GHz IoT clients' TX retries (15–39 % in the first
+  minutes). An agent started before the swap saw no `staretry`: it picked
+  the counts up at its 10-minute recheck.
+- **Unverified:** the 5 GHz module's boot loader (`start.sh txstat5g`) on
+  the unit; and whether
   the WTBL's attempt count is per MPDU or per PPDU (an A-MPDU's
   subframes). The ratio is right either way only if both counts use the
   same unit.

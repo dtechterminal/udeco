@@ -48,7 +48,7 @@ How sure each feature is:
 
 ### JioFiber JCOW414 ("the Garage")
 
-- **Built:** per-client TX retries on 2.4 GHz with the rebuilt
+- **Verified:** per-client TX retries on 2.4 GHz with the rebuilt
   `mt7603roam` driver. Its new `iwpriv ra0 show staretry` prints each
   client's transmit attempts and failed attempts (the hardware's
   per-station counts, which the driver reads every 500 ms, summed since
