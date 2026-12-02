@@ -15,6 +15,19 @@ How sure each feature is:
 
 ## Unreleased
 
+## v0.3.11 (2026-12-02)
+
+Per-client TX retries now work on the Garage (JioFiber JCOW414) on both
+bands, with an optional new kernel module for 5 GHz. Three fixes for the
+Deco X20: other APs of the site in the neighbour scan, the clients'
+uplink rate, and 5 GHz channels in the Environment scan.
+
+The udeco firmware image (`udeco-fw-deco-x20-v0.3.11.bin`) carries the
+Deco fixes. Read [how to flash it](https://github.com/dtechterminal/udeco/blob/v0.3.11/docs/deco/flashing.md)
+first: **Deco X20 V2 only**, and it **needs a UniFi Network controller**.
+A unit on v0.3.9 or v0.3.10 takes it the same way, through recovery
+mode.
+
 ### Deco X20
 
 - **Other APs of the site were left out of the neighbour scan (Built).**
@@ -68,6 +81,24 @@ How sure each feature is:
   module, reported a measured 0 % TX retries. Those drivers have no
   per-client counts, so their clients now report none, and UniFi shows no
   value.
+
+To get both on a Garage: `deploy/jio-ap.sh --driver
+mt7603roam-jio-jcow414.ko.gz --txstat-module
+udeco_txstat-jio-jcow414.ko.gz`, then reboot it (the boot script swaps in
+the 2.4 GHz driver and loads the 5 GHz module). The unit's
+`/flash2/udeco/start.sh` must be this release's `deploy/jio-start.sh` for
+the 5 GHz module to load at boot.
+
+### Downloads
+
+| File | For | Install with |
+|---|---|---|
+| `udeco-fw-deco-x20-v0.3.11.bin` | TP-Link Deco X20 V2: udeco firmware, replacing TP-Link's | the Deco's recovery mode ([docs/deco/flashing.md](https://github.com/dtechterminal/udeco/blob/v0.3.11/docs/deco/flashing.md)) |
+| `udeco-ap-deco-x20-linux-armv7` and `.gz` | TP-Link Deco X20 V2 kept on TP-Link's firmware (Broadcom, armv7) | `deploy/deco-ap.sh` |
+| `udeco-ap-jio-jcow414-linux-mipsle` and `.gz` | JioFiber JCOW414 (MediaTek, mipsle) | `deploy/jio-ap.sh` |
+| `mt7603roam-jio-jcow414.ko.gz` | optional: the JCOW414's 2.4 GHz driver with WPA3, 802.11r/k/v and per-client TX retries | `deploy/jio-ap.sh --driver FILE` |
+| `udeco_rl-jio-jcow414.ko.gz` | optional: the JCOW414's speed-limit module (`"rate_limits": true`) | `deploy/jio-ap.sh --rate-limit-module FILE` |
+| `udeco_txstat-jio-jcow414.ko.gz` | optional: the JCOW414's 5 GHz per-client TX retries | `deploy/jio-ap.sh --txstat-module FILE` |
 
 ## v0.3.10 (2026-12-01)
 
