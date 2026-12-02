@@ -5,21 +5,24 @@
 package main
 
 // The self-update of udeco firmware (update.go): the release's whole image
-// (udeco-fw-deco-x20-<version>.bin). The A/B writer (internal/fwupdate
-// ab.go) is gated on abSlotSwitchVerified: until CFE's slot selection is
-// proven on a bench unit, the signed manifest is verified and the update
-// reported ("update <version> available: flash via CFE recovery"); the
-// image is not downloaded (in /tmp, ramfs, it would hold RAM until
-// reboot) and nothing is written to flash.
+// (udeco-fw-deco-x20-<version>.bin), flashed with the stock firmware's
+// bcm_flasher (internal/fwupdate flasher.go), the way the owner's units
+// have been updated by hand. The user decides (update_flash): notify, the
+// default, puts a newer signed release in the event log with its link,
+// and the Network app's custom firmware upgrade with that link installs
+// it; auto installs it at the release check; off never installs. The
+// image is downloaded to RAM only to be installed, verified (signature,
+// size, SHA-256, its bootfs and rootfs), flashed, and the unit reboots.
+// The A/B writer of ab.go stays off (abSlotSwitchVerified).
 
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/dtechterminal/udeco/internal/fwbundle"
 	"github.com/dtechterminal/udeco/internal/fwupdate"
@@ -27,6 +30,10 @@ import (
 
 // updateKind is the bundle this build takes.
 const updateKind = fwbundle.KindFirmware
+
+// defaultUpdateFlash is update_flash's default: a new image is reported,
+// and installed only when the user sends it from the Network app.
+const defaultUpdateFlash = updateFlashNotify
 
 // updateRefuseOthers: false, as on stock firmware: an upgrade command for
 // anything but a udeco bundle (the UI's normal upgrade, the controller's
@@ -42,9 +49,11 @@ const updateRefuseOthers = false
 const buildInfoFile = "/etc/udeco/build"
 
 func (a *agent) updateInstaller() fwupdate.Installer {
-	return &fwupdate.FirmwareInstaller{Device: fwbundle.DeviceDecoX20, Dir: a.dev(a.o.base),
-		MTD: fwupdate.LinuxMTD{Root: a.o.root}, Slots: fwupdate.UnprovenSlots{}, Flash: a.cfg.updateFlash(),
-		Reboot: func() { a.event("update: rebooting into the new slot"); a.o.run.Run(a.upd.ctx, "reboot") }}
+	return &fwupdate.FlasherInstaller{Device: fwbundle.DeviceDecoX20, Dir: a.dev(a.o.base),
+		Run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			return a.o.run.Run(ctx, a.dev(name), args...)
+		},
+		Reboot: func() { a.event("update: flashed; rebooting into the new image"); a.o.run.Run(a.upd.ctx, "reboot") }}
 }
 
 // runningVersion is the image's version, from its build record.
@@ -68,16 +77,22 @@ func (a *agent) runningVersion() (string, error) {
 	return "", errors.New(buildInfoFile + ": no version")
 }
 
-// updateCommit is the boot-health commit of a firmware trial (a no-op
-// while the A/B switch is unproven: no trial is ever written).
+// updateCommit is the boot-health check of a flashed update, at the
+// running image's first reply under the device key: the update to the
+// running version is confirmed; one that came back on another version did
+// not take, and that version is never offered again.
 func (a *agent) updateCommit(running string) error {
-	fi, ok := a.upd.inst.(*fwupdate.FirmwareInstaller)
+	fi, ok := a.upd.inst.(*fwupdate.FlasherInstaller)
 	if !ok {
 		return nil
 	}
-	t, err := fi.Commit(running)
-	if err == nil && t != nil {
-		a.event(fmt.Sprintf("update: firmware %s committed: its first reply under the device key came", t.Version))
+	t, ok, err := fi.Confirm(running)
+	switch {
+	case t == nil:
+	case ok:
+		a.event(fmt.Sprintf("update: firmware %s is running and the controller answers: update confirmed", t.Version))
+	default:
+		a.event(fmt.Sprintf("update: firmware %s was flashed but the unit came back on %s: not offered again", t.Version, running))
 	}
 	return err
 }
@@ -86,22 +101,7 @@ func (a *agent) updateCommit(running string) error {
 // update back.
 func (a *agent) updateBlocked() error { return nil }
 
-// updateTrialTick reverts a firmware trial that had no reply under the
-// device key within its window (a no-op while the A/B switch is unproven).
-func (a *agent) updateTrialTick() {
-	fi, ok := a.upd.inst.(*fwupdate.FirmwareInstaller)
-	if !ok || a.upd.authAt.Load() != 0 {
-		return
-	}
-	v, err := a.runningVersion()
-	if err != nil {
-		return
-	}
-	up, err := readUptime(a.o.root)
-	if err != nil {
-		return
-	}
-	if done, err := fi.TrialExpired(v, time.Duration(up*float64(time.Second))); done || err != nil {
-		a.event(fmt.Sprintf("update: firmware trial of %s: no reply under the device key in %s: reverted (%v)", v, fwupdate.TrialWindow, err))
-	}
-}
+// updateTrialTick: bcm_flasher keeps no way back, so a flashed image that
+// boots is not reverted; its confirmation waits for the controller
+// (updateCommit), and the rescue SSH opens without one.
+func (a *agent) updateTrialTick() {}

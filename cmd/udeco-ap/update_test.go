@@ -30,11 +30,21 @@ import (
 
 func TestUpdateConfig(t *testing.T) {
 	c := &Config{}
-	if c.updateChannel() != updateStable || c.updateRepo() != defaultUpdateRepo || !c.updateFlash() ||
+	// the release check installs by itself only where the default is auto
+	// (stock firmware: an agent swap); udeco firmware's default, notify,
+	// installs only on the controller's upgrade command
+	if c.updateChannel() != updateStable || c.updateRepo() != defaultUpdateRepo ||
+		c.updateFlash() != (defaultUpdateFlash == updateFlashAuto) || !c.updateOnCommand() ||
 		updateCheckKey.of(c.UpdateCheckS) != 21600*time.Second {
-		t.Errorf("defaults: %s %s %v %s", c.updateChannel(), c.updateRepo(), c.updateFlash(), updateCheckKey.of(0))
+		t.Errorf("defaults: %s %s %v %v %s", c.updateChannel(), c.updateRepo(), c.updateFlash(), c.updateOnCommand(), updateCheckKey.of(0))
 	}
-	for _, ok := range []Config{{UpdateChannel: "off"}, {UpdateChannel: "stable", UpdateRepo: "someone/fork", UpdateCheckS: 3600, UpdateFlash: "off"}, {UpdateCheckS: 604800}} {
+	for mode, want := range map[string][2]bool{updateFlashAuto: {true, true}, updateFlashNotify: {false, true}, updateOff: {false, false}} {
+		c := &Config{UpdateFlash: mode}
+		if c.updateFlash() != want[0] || c.updateOnCommand() != want[1] {
+			t.Errorf("update_flash %s: release check installs %v, upgrade command %v; want %v", mode, c.updateFlash(), c.updateOnCommand(), want)
+		}
+	}
+	for _, ok := range []Config{{UpdateChannel: "off"}, {UpdateChannel: "stable", UpdateRepo: "someone/fork", UpdateCheckS: 3600, UpdateFlash: "off"}, {UpdateCheckS: 604800}, {UpdateFlash: "notify"}} {
 		if err := ok.checkUpdate(); err != nil {
 			t.Errorf("%+v: %v", ok, err)
 		}

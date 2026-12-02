@@ -96,10 +96,14 @@ type Options struct {
 	// MemAvailable is /proc/meminfo's MemAvailable in bytes.
 	MemAvailable func() (int64, error)
 	Install      Installer
-	// Flash: install what verifies (update_flash auto); false only
-	// reports a verified newer version.
+	// Flash: a release check installs what verifies (update_flash
+	// auto); false only reports a verified newer version.
 	Flash bool
-	Now   func() time.Time
+	// InstallOnCommand: the controller's upgrade command (Fetch) installs
+	// even with Flash off: the user asked for that version. udeco
+	// firmware sets it (update_flash notify, its default).
+	InstallOnCommand bool
+	Now              func() time.Time
 }
 
 // Updater runs one check at a time.
@@ -212,14 +216,14 @@ func (u *Updater) Check(ctx context.Context) (Result, error) {
 	if same && last != nil && lastTag == rel.Tag && last.State != StateRefused {
 		return *last, nil
 	}
-	r, err := u.fromRelease(ctx, s, rel, pub, cur)
+	r, err := u.fromRelease(ctx, s, rel, pub, cur, u.o.Flash)
 	u.mu.Lock()
 	u.last, u.tag = &r, rel.Tag
 	u.mu.Unlock()
 	return r, err
 }
 
-func (u *Updater) fromRelease(ctx context.Context, s *Session, rel *Release, pub ed25519.PublicKey, cur string) (Result, error) {
+func (u *Updater) fromRelease(ctx context.Context, s *Session, rel *Release, pub ed25519.PublicKey, cur string, install bool) (Result, error) {
 	c, err := fwbundle.CompareVersions(rel.Tag, cur)
 	if err != nil {
 		return refused("", fmt.Errorf("fwupdate: release tag %q: %w", rel.Tag, err))
@@ -257,7 +261,7 @@ func (u *Updater) fromRelease(ctx context.Context, s *Session, rel *Release, pub
 	if m.Image.Name != ia.Name || m.Image.Size != ia.Size {
 		return refused(m.Version, fmt.Errorf("%w: asset %s is %d bytes, the manifest has %s, %d", fwbundle.ErrSize, ia.Name, ia.Size, m.Image.Name, m.Image.Size))
 	}
-	return u.finish(ctx, s, m, cur, ia.URL)
+	return u.finish(ctx, s, m, cur, ia.URL, install, ia.URL)
 }
 
 // Fetch is the controller's upgrade command: rawURL names a udeco bundle
@@ -265,7 +269,9 @@ func (u *Updater) fromRelease(ctx context.Context, s *Session, rel *Release, pub
 // beside it under their canonical names). A URL that is not one is
 // refused before anything is fetched: a Ubiquiti image is never
 // downloaded at all. Only GitHub's release hosts (https) and a LAN
-// address (http or https) are reached.
+// address (http or https) are reached. The command is the user's choice
+// to install: it installs whatever Flash (update_flash) says, and is
+// refused only with InstallOnCommand off.
 func (u *Updater) Fetch(ctx context.Context, rawURL string) (Result, error) {
 	mURL, sURL, base, err := BundleURLs(u.o.Device, u.o.Kind, rawURL)
 	if err != nil {
@@ -296,7 +302,7 @@ func (u *Updater) Fetch(ctx context.Context, rawURL string) (Result, error) {
 	img := *mu
 	img.Path = path.Join(path.Dir(mu.Path), m.Image.Name)
 	img.RawPath = ""
-	return u.finish(ctx, s, m, cur, img.String())
+	return u.finish(ctx, s, m, cur, img.String(), u.o.Flash || u.o.InstallOnCommand, img.String())
 }
 
 // imageName is the payload asset of this kind for a release tag.
@@ -340,12 +346,18 @@ func (u *Updater) manifest(ctx context.Context, s *Session, mURL, sURL string, p
 	return m, nil
 }
 
-// finish downloads, verifies and installs a manifest's payload (Flash),
-// or reports it (no Flash, or an installer that cannot take it now).
-func (u *Updater) finish(ctx context.Context, s *Session, m *fwbundle.Manifest, cur, imgURL string) (Result, error) {
-	if !u.o.Flash {
+// finish downloads, verifies and installs a manifest's payload (install),
+// or reports it (not install, or an installer that cannot take it now).
+// link is the image's URL for the report: what the user hands the
+// controller's custom upgrade to install it.
+func (u *Updater) finish(ctx context.Context, s *Session, m *fwbundle.Manifest, cur, imgURL string, install bool, link string) (Result, error) {
+	if !install {
+		how := "update_flash is off"
+		if u.o.InstallOnCommand {
+			how = "install it with the Network app's custom firmware upgrade from " + link + " (or set update_flash auto)"
+		}
 		return Result{State: StateAvailable, Version: m.Version,
-			Msg: fmt.Sprintf("update %s available (running %s): signature verified; update_flash is off, nothing downloaded", m.Version, cur)}, nil
+			Msg: fmt.Sprintf("update %s available (running %s): signature verified; %s; nothing downloaded", m.Version, cur, how)}, nil
 	}
 	if rp, ok := u.o.Install.(Reporter); ok {
 		if r, only := rp.ReportOnly(m, cur); only {

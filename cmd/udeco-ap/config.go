@@ -325,10 +325,14 @@ type Config struct {
 	// UpdateCheckS is how often the latest release is checked (with
 	// ±10 % jitter). Seconds; range and default: updateCheckKey.
 	UpdateCheckS int `json:"update_check_s,omitempty"`
-	// UpdateFlash: updateFlashAuto (the default) installs what verifies;
-	// updateOff only reports a verified newer version. On udeco firmware
-	// auto still writes no flash until the A/B switch is proven
-	// (internal/fwupdate abSlotSwitchVerified).
+	// UpdateFlash says what a verified newer release does:
+	//   - auto: a release check installs it (stock firmware's default:
+	//     an agent swap the launcher rolls back);
+	//   - notify: it is reported in the event log with its download link,
+	//     and installed only when the user sends it from the Network app's
+	//     custom firmware upgrade (udeco firmware's default: a whole image,
+	//     the unit reboots);
+	//   - off: reported only; the upgrade command is refused too.
 	UpdateFlash string `json:"update_flash,omitempty"`
 }
 

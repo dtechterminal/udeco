@@ -68,6 +68,7 @@ const (
 	updateStable      = "stable"
 	updateOff         = "off"
 	updateFlashAuto   = "auto"
+	updateFlashNotify = "notify"
 	defaultUpdateRepo = "dtechterminal/udeco"
 )
 
@@ -106,8 +107,23 @@ func (c *Config) updateRepo() string {
 	return c.UpdateRepo
 }
 
-// updateFlash: update_flash auto (the default) installs what verifies.
-func (c *Config) updateFlash() bool { return c.UpdateFlash != updateOff }
+// updateFlashMode is update_flash, or this build's default
+// (defaultUpdateFlash: auto on stock firmware, notify on udeco firmware).
+func (c *Config) updateFlashMode() string {
+	if c.UpdateFlash == "" {
+		return defaultUpdateFlash
+	}
+	return c.UpdateFlash
+}
+
+// updateFlash: a release check installs what verifies (update_flash
+// auto); notify and off only report it.
+func (c *Config) updateFlash() bool { return c.updateFlashMode() == updateFlashAuto }
+
+// updateOnCommand: the controller's upgrade command installs a signed
+// udeco bundle (update_flash auto or notify: the user asked for it); off
+// refuses it too.
+func (c *Config) updateOnCommand() bool { return c.updateFlashMode() != updateOff }
 
 // checkUpdate is validate's check of the update keys.
 func (c *Config) checkUpdate() error {
@@ -120,9 +136,9 @@ func (c *Config) checkUpdate() error {
 		return fmt.Errorf("config: update_repo %q: want owner/name of a GitHub repository", c.UpdateRepo)
 	}
 	switch c.UpdateFlash {
-	case "", updateFlashAuto, updateOff:
+	case "", updateFlashAuto, updateFlashNotify, updateOff:
 	default:
-		return fmt.Errorf("config: update_flash %q: want %s or %s", c.UpdateFlash, updateFlashAuto, updateOff)
+		return fmt.Errorf("config: update_flash %q: want %s, %s or %s", c.UpdateFlash, updateFlashAuto, updateFlashNotify, updateOff)
 	}
 	return updateCheckKey.check(c.UpdateCheckS)
 }
@@ -208,7 +224,7 @@ func (a *agent) newUpdater() (*fwupdate.Updater, error) {
 		Current: a.runningVersion,
 		Failed:  func() string { return fwupdate.FailedVersion(a.dev(a.o.base)) },
 		Ready:   a.updateReady, Net: n, TmpDir: a.dev(filepath.Join(a.o.runDir, updateSub)),
-		MemAvailable: mem, Install: a.upd.inst, Flash: a.cfg.updateFlash(),
+		MemAvailable: mem, Install: a.upd.inst, Flash: a.cfg.updateFlash(), InstallOnCommand: a.cfg.updateOnCommand(),
 	})
 }
 
@@ -356,6 +372,9 @@ func (h updateHook) Upgrade(version, raw string) (bool, []string) {
 	}
 	if st.u == nil {
 		return true, []string{fmt.Sprintf("UPGRADE to %q (from host %s) refused: no update network in this run; nothing downloaded", version, host)}
+	}
+	if !a.cfg.updateOnCommand() {
+		return true, []string{fmt.Sprintf("UPGRADE to %q (from host %s) refused: update_flash is %s on this unit; nothing downloaded", version, host, updateOff)}
 	}
 	if err := a.updateReady(); err != nil {
 		return true, []string{fmt.Sprintf("UPGRADE to %q (from host %s) refused for now: %v; nothing downloaded", version, host, err)}

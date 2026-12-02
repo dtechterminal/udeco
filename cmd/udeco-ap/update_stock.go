@@ -23,6 +23,10 @@ import (
 // updateKind is the bundle this build takes.
 const updateKind = fwbundle.KindAgent
 
+// defaultUpdateFlash is update_flash's default: an agent update installs
+// itself (the launcher rolls a bad one back).
+const defaultUpdateFlash = updateFlashAuto
+
 // updateRefuseOthers: an upgrade command for anything but a udeco bundle
 // gets the faked upgrade (session.go), as before the updater: TP-Link's
 // firmware is not touched either way.

@@ -17,6 +17,16 @@ How sure each feature is:
 
 ### Deco X20
 
+- **Built: updates from the Network app, when you choose.** A unit on
+  udeco firmware used to only report a new release ("flash via CFE
+  recovery"), so every update meant recovery mode or a manual flash over
+  SSH. Now its event log says `update <version> available` with the
+  image's download link, and the Network app's custom firmware upgrade
+  with that link installs it: the image is checked against the release
+  signature, written with the stock firmware's own `bcm_flasher` (the way
+  the units have been updated by hand), and the unit reboots into it.
+  Nothing installs by itself unless `update_flash` is `auto`; `off` never
+  installs. See [Updates](docs/deco/flashing.md#afterwards).
 - **Fixed: Device SSH answered on port 2222, not 22, on udeco firmware.**
   A unit flashed from TP-Link's firmware kept its stock config, whose
   `sshd_port` was 2222 (TP-Link's own SSH server held 22 then). So the

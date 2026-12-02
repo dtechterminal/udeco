@@ -110,14 +110,31 @@ A unit that ran udeco's agent on TP-Link's firmware before keeps its
 - **Factory reset:** hold the reset button for 5 seconds. The unit forgets
   its controller and adoption, stays on udeco firmware, and waits to be
   adopted again. Forgetting it in the controller does the same.
-- **Updates:** a unit on udeco firmware never flashes itself. When a newer
-  signed release exists, the controller's event log says
-  `update <version> available`. Flash it the same way, through recovery
-  mode. Your settings in `/tp_data/udeco` and your rescue keys are kept. From
-  a Device SSH shell you can also copy the image to `/tmp`, check it with
-  `md5sum` against the release's, and run
+- **Updates (you choose when):** every 6 hours the unit checks this
+  project's GitHub releases. When a newer signed release exists, its
+  event log (and the controller's remote syslog) says
+  `update <version> available` with the image's download link, and
+  nothing is installed. To install it, open the AP in the Network app and
+  use its custom firmware upgrade with that link
+  (`https://github.com/dtechterminal/udeco/releases/download/<version>/udeco-fw-deco-x20-<version>.bin`).
+  The unit downloads the image to RAM, checks the release signature, the
+  image's size and SHA-256, and its contents, writes it with the stock
+  firmware's own `bcm_flasher` to the slot that is not running, and
+  reboots into it (about 90 s without Wi-Fi). At its first reply from the
+  controller the event log says the update is confirmed. Your settings in
+  `/tp_data/udeco` and your rescue keys are kept.
+  - `"update_flash": "auto"` in `/tp_data/udeco/udeco-ap.json` installs a
+    new release by itself at the check instead;
+  - `"update_flash": "off"` never installs one (the upgrade command is
+    refused too);
+  - `"update_channel": "off"` stops the checks.
+
+  An image that boots but never reaches the controller is not rolled back
+  by itself: use the rescue SSH or recovery mode. By hand, from a Device
+  SSH shell: copy the image to `/tmp`, check it with `md5sum` against the
+  release's, run
   `bcm_flasher /tmp/udeco-fw-deco-x20-<version>.bin 26607636 6164`, then
-  `reboot` (use exactly those two numbers, and reboot only after it prints
+  `reboot` (exactly those two numbers, and reboot only after it prints
   `Image flash complete`).
 - **Back to TP-Link's firmware:** upload TP-Link's official image for the
   X20 V2 (the `.bin` inside the zip from TP-Link's download page) through
