@@ -15,6 +15,8 @@ How sure each feature is:
 
 ## Unreleased
 
+### Deco X20
+
 - **Other APs of the site were left out of the neighbour scan (Built).**
   A neighbour on one of the site's SSIDs was reported only when its BSSID
   matched a MAC in the unit's ARP table. Decos rarely speak IP to each
@@ -43,6 +45,26 @@ How sure each feature is:
   not update in the second pass (153 on Bedroom) used to throw away the
   whole 5 GHz scan; now it only loses its own row for that scan, as DFS
   channels already did.
+
+### JioFiber JCOW414 ("the Garage")
+
+- **Built:** per-client TX retries on 2.4 GHz with the rebuilt
+  `mt7603roam` driver. Its new `iwpriv ra0 show staretry` prints each
+  client's transmit attempts and failed attempts (the hardware's
+  per-station counts, which the driver reads every 500 ms, summed since
+  the association). The agent reports them as UniFi's TX retries.
+- **Built:** per-client TX retries on 5 GHz with the new optional
+  `udeco_txstat` kernel module (`udeco_txstat-jio-jcow414.ko.gz`,
+  installed with `deploy/jio-ap.sh --txstat-module`). The MT7663 driver is
+  built into Jio's kernel and keeps only each client's successes. The
+  module asks the radio's firmware for each client's attempts and failures
+  with the driver's own query, and patches nothing. It refuses to load on
+  any other kernel. `start.sh` loads it once a boot and never again after a
+  failed load. 5 GHz clients now also report their TX packets.
+- **Fixed:** clients on Jio's own 2.4 GHz driver, and on 5 GHz without the
+  module, reported a measured 0 % TX retries. Those drivers have no
+  per-client counts, so their clients now report none, and UniFi shows no
+  value.
 
 ## v0.3.10 (2026-12-01)
 

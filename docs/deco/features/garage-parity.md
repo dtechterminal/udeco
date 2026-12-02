@@ -392,6 +392,49 @@ apply to both platforms, as do the Deco keys this platform now takes:
   about 400 ms (mac80211's FT auth retries); BTM to a PMF station not
   checked as a protected frame.
 
+## 18a. Per-client TX retries
+
+- **U6:** `tx_retries` and `wifi_tx_attempts` per client; UniFi's TX
+  retries is retries over attempts. (`rx_retries` is 0 on a real U6 Pro
+  too: docs/reference/u6pro.)
+- **Garage, 2.4 GHz with `mt7603roam`:** the hardware counts each
+  station's MPDU transmit attempts and failed attempts in its WTBL
+  (cleared on read); the driver reads them every rate-adaptation pass
+  (500 ms, `AsicTxCntUpdate`) and the patch sums them per station from its
+  association. `iwpriv ra0 show staretry` prints the sums; the agent
+  reports failed attempts as `tx_retries`, attempts as packets plus those
+  (the WTBL does not tell a retried attempt from a final drop, so
+  `wifi_tx_dropped` is 0).
+- **Garage, 5 GHz with `udeco_txstat` (built, not yet run on the unit):**
+  the MT7663 driver is Jio's, built into the kernel. Its firmware counts
+  each station's attempts and failures, and the driver asks for them every
+  second but keeps only the successes (`TotalTxSuccessCnt`); no `show`
+  prints any of it (`rai0` `show stacountinfo`, `peerinfo`, `rainfo`,
+  `sta_tr`, `wtbl` and `set cr4_query` were read, 2026-12-02). The optional
+  module [tools/udeco_txstat](../../../tools/udeco_txstat/README.md) asks
+  the firmware with the driver's own synchronous query (the one `iwpriv
+  rai0 stat` makes) on each read of `/proc/udeco_txstat`, and prints the
+  driver's success total beside its samples. It patches nothing, and it
+  refuses to load on any kernel whose code at the symbols it uses is not
+  the code it was written against. The firmware clears the counts as each
+  query reads them, so the module's reads are a sample of the station's
+  traffic: the agent scales the sampled failure rate onto the driver's
+  successes (`internal/mtkwifi/txstat.go`). Its clients report packets
+  (successful MPDUs) and retries (failed attempts). Installed with
+  `deploy/jio-ap.sh --txstat-module`, loaded once a boot by `start.sh`
+  (`txstat5g`), never again after a failed load.
+- **Garage, Jio's MT7603 driver, or 5 GHz without the module:** no
+  per-station attempt counts. Their clients report no retry fields, so
+  UniFi shows none instead of 0 %. A driver without `staretry` is asked
+  again every 10 minutes; the 5 GHz module's file is read at every
+  reading.
+- **Unverified:** the patched driver and the 5 GHz module on the unit;
+  whether the MT7663 firmware's counts are cleared on read (the driver's
+  own success sum assumes so; the module README has the test); and whether
+  the WTBL's attempt count is per MPDU or per PPDU (an A-MPDU's
+  subframes). The ratio is right either way only if both counts use the
+  same unit.
+
 ## 19. mDNS service bridge (`mdns_bridge`, off by default)
 
 - **U6:** mdns-bridge between the site's VLANs (the controller's fw2_caps

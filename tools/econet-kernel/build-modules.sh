@@ -7,10 +7,11 @@
 #
 #   mt7603roam.ko{,.gz}  the rebuilt 2.4 GHz driver: WPA3, 802.11r/k/v
 #   udeco_rl.ko{,.gz}    the speed-limit policer
+#   udeco_txstat.ko{,.gz} the 5 GHz (MT7663) per-station TX attempts/failures
 #   SHA256SUMS
 #
-# Neither is needed to run the agent; deploy/jio-ap.sh installs them only
-# when asked (--driver, --rate-limit-module). CI runs this same script, and
+# None is needed to run the agent; deploy/jio-ap.sh installs them only
+# when asked (--driver, --rate-limit-module, --txstat-module). CI runs this same script, and
 # the build is reproducible: SOURCE_DATE_EPOCH is the commit's time, so a
 # local build of a tagged commit gives the release's bytes.
 #

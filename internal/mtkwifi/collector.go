@@ -85,6 +85,14 @@ type Collector struct {
 	// mib: the last `show mibinfo` ask and busy time per radio (by its
 	// first BSS), asked at most every mibInterval
 	mib map[string]*mibReading
+	// retries: the last `show staretry` counts per radio (kept over
+	// Invalidate, like counts); retryAsk: whether the radio's driver has
+	// that command (staRetryState)
+	retries  map[string]map[string]staRetry
+	retryAsk map[string]*staRetryState
+	// txstat: the 5 GHz stations' counts from udeco_txstat (txstat.go),
+	// per radio and MAC
+	txstat map[string]*txStatRadio
 	// scanSem: one site survey (Scan) or survey read (HomeScan) at a time;
 	// WithoutScan waits for it
 	scanSem  chan struct{}
@@ -151,6 +159,8 @@ func NewCollector(o CollectorOptions) *Collector {
 		cache: map[string]*radioReading{}, survey: map[string]*surveyAcc{}, seen: map[string]*surveySeen{},
 		counts: map[string]map[string]staCount{}, countsAt: map[string]time.Time{},
 		mib:     map[string]*mibReading{},
+		retries: map[string]map[string]staRetry{}, retryAsk: map[string]*staRetryState{},
+		txstat:  map[string]*txStatRadio{},
 		scanSem: make(chan struct{}, 1)}
 }
 
@@ -233,6 +243,9 @@ func (c *Collector) Collect(ctx context.Context) (*apstate.Snapshot, error) {
 		var ok bool
 		r.Survey, ok = c.integrate(rd.Band, withStaAir(rr.busy, rr.staTx, rr.staRx), now)
 		r.NoSurvey = !ok
+		// a radio whose driver has no per-station TX attempt counts
+		// reports none, not 0 % retries
+		r.NoTxCounters = !c.retryAsk[main].known() && !c.txStatKnown(main)
 		s.Radios = append(s.Radios, r)
 	}
 	return s, nil
@@ -341,6 +354,9 @@ func (c *Collector) reading(ctx context.Context, rd RadioDef, up []string, now t
 	}
 	counts, busy, mib := driverReads(rd)
 	c.klogRead(ctx, main, rr, counts, busy, mib, now)
+	if rd.Band == "na" {
+		c.txStats(main, rr.stas)
+	}
 	c.cache[main] = rr
 	return rr
 }
@@ -417,6 +433,7 @@ func (c *Collector) klogRead(ctx context.Context, main string, rr *radioReading,
 		}
 		c.counts[main] = next
 		c.countsAt[main] = now
+		c.staRetries(main, rr.stas, now, ask)
 	}
 	if wantBusy {
 		if log, ok := ask("bgndscaninfo"); ok {
@@ -803,6 +820,109 @@ func parseStaCount(log string) map[string]staCount {
 		out[strings.ToLower(f[1])] = staCount{txPkts: v[0], rxPkts: v[1], txBytes: v[2], rxBytes: v[3]}
 	}
 	return out
+}
+
+// ------------------------------------------------------- station retries
+
+// staRetry is one row of `show staretry` (the rebuilt MT7603's, from
+// tools/mt7603/mt7603roam.patch): the station's MPDU transmit attempts and
+// failed attempts since its association.
+type staRetry struct{ mpdu, fail int64 }
+
+var (
+	retryHead = regexp.MustCompile(`(?m)^\S*\s*MAC\s+AID\s+TxMpdu\s+TxMpduFail\s*$`)
+	retryLine = regexp.MustCompile(`^([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\s+\d+\s+(\d+)\s+(\d+)\s*$`)
+)
+
+// parseStaRetry parses the newest `show staretry` table of the kernel log,
+// keyed by lower-case MAC:
+//
+//	MAC                AID TxMpdu               TxMpduFail
+//	FC:3C:D7:31:00:CD  1   4310                 212
+//
+// The driver sums the WTBL's per-station counts (cleared on read) at every
+// rate-adaptation pass, as 64-bit numbers from the association. ok is false
+// when the log has no table: a driver without the command prints nothing.
+func parseStaRetry(log string) (out map[string]staRetry, ok bool) {
+	m := retryHead.FindAllStringIndex(log, -1)
+	if len(m) == 0 {
+		return nil, false
+	}
+	out = map[string]staRetry{}
+	for _, l := range strings.Split(log[m[len(m)-1][1]:], "\n") {
+		f := retryLine.FindStringSubmatch(strings.TrimSpace(stripPrintkPrefix(l)))
+		if f == nil {
+			continue
+		}
+		mpdu, err1 := strconv.ParseInt(f[2], 10, 64)
+		fail, err2 := strconv.ParseInt(f[3], 10, 64)
+		if err1 != nil || err2 != nil || fail > mpdu {
+			continue
+		}
+		out[strings.ToLower(f[1])] = staRetry{mpdu: mpdu, fail: fail}
+	}
+	return out, true
+}
+
+// staRetryState: whether a radio's driver has `show staretry`. Jio's own
+// MT7603 driver has not (iwpriv refuses the unknown name, nothing is
+// logged): it is asked again only every staRetryRecheck, and the radio
+// reports no TX retries meanwhile. Once the command has answered, a failed
+// ask keeps the last counts.
+type staRetryState struct {
+	has    bool
+	missed time.Time // the last ask that got no table (has false)
+}
+
+// staRetryRecheck: how often a driver that had no `show staretry` is asked
+// again (the module is swapped only at boot, so this is a safety net).
+const staRetryRecheck = 10 * time.Minute
+
+// known: the driver gives per-station TX attempt counts.
+func (s *staRetryState) known() bool { return s != nil && s.has }
+
+// staRetries asks the radio's driver for its stations' TX attempts (on the
+// 2.4 GHz radio only: the MT7663 has no such command, its counts come from
+// the udeco_txstat module, txStats) and sets each
+// station's TxRetries to its failed attempts: every failed MPDU attempt is
+// either retried or, the last one, dropped, and the WTBL does not tell the
+// two apart, so TxFailed stays 0 and attempts read as TxPackets + TxRetries.
+// A station missing from a reading keeps its last counts, as with
+// stacountinfo.
+func (c *Collector) staRetries(main string, stas []sta, now time.Time, ask func(string) (string, bool)) {
+	st := c.retryAsk[main]
+	if st == nil {
+		st = &staRetryState{}
+		c.retryAsk[main] = st
+	}
+	if !st.has && !st.missed.IsZero() && now.Sub(st.missed) >= 0 && now.Sub(st.missed) < staRetryRecheck {
+		return
+	}
+	var got map[string]staRetry
+	if log, ok := ask("staretry"); ok {
+		if r, ok := parseStaRetry(log); ok {
+			got, st.has = r, true
+		}
+	}
+	if !st.has {
+		st.missed = now
+		return
+	}
+	last := c.retries[main]
+	next := map[string]staRetry{}
+	for i := range stas {
+		mac := stas[i].MAC
+		r, ok := got[mac]
+		if !ok {
+			r, ok = last[mac]
+		}
+		if !ok {
+			continue
+		}
+		next[mac] = r
+		stas[i].TxRetries = r.fail
+	}
+	c.retries[main] = next
 }
 
 // ------------------------------------------------------------- busy time

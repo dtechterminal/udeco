@@ -459,6 +459,7 @@ EN7528, MT7603 + MT7663) as a plain AP, adopted as a UAP-AC-Lite (`U7LT`).
   | Login lock | new telnet (:23) and SSH (:22) connections dropped while Device SSH is off and the controller answers; open after 10 min of silence | `login_lock` (on), `login_lock_failopen_s` |
   | 802.11r/k/v with the Decos | FT-PSK and FT-SAE in the Decos' mobility domains, PMK-R1s moved over hostapd's RRB (5 GHz: the MT7663's KDP; 2.4 GHz: the rebuilt `mt7603roam`), ([garage-ft](docs/deco/features/garage-ft.md)); keys exchanged with the Decos (verified 2026-11-23), no client roam seen yet; 802.11v requests for band steering and the Roaming Assistant; 802.11k answered by the drivers from their scan tables; no FT-1X or Hotspot 2.0 | controller, `ft` (off) |
   | U-APSD on 2.4 GHz | `mt7603roam` driver built and live-swapped on the unit; the agent does not write `APSDCapable` there yet | none yet |
+  | Per-client TX retries | 2.4 GHz with the rebuilt `mt7603roam`: the hardware's per-station attempts and failed attempts (`show staretry`); 5 GHz with the optional `udeco_txstat` module (`deploy/jio-ap.sh --txstat-module`, source `tools/udeco_txstat`): the MT7663 firmware's, sampled. Without them (Jio's 2.4 GHz driver, 5 GHz without the module) clients report none (UniFi shows no value, not 0 %) | always |
 
   Profile changes are batched into one restart per radio; live driver
   settings wait for a restart's settle time; the hand-back restores the

@@ -187,7 +187,9 @@ func TestCollectMibInfo(t *testing.T) {
 	d := r.d
 
 	s0 := r.after(0)
-	want := []string{"iwpriv ra0 show stainfo", "iwpriv ra0 show stacountinfo", "iwpriv ra0 show mibinfo"}
+	// staretry: once (this driver has none: not asked again within
+	// staRetryRecheck)
+	want := []string{"iwpriv ra0 show stainfo", "iwpriv ra0 show stacountinfo", "iwpriv ra0 show staretry", "iwpriv ra0 show mibinfo"}
 	if got := d.iwpriv(); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("first Collect ran %v, want %v (mibinfo last, rai0 down: never)", got, want)
 	}

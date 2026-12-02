@@ -235,7 +235,7 @@ func TestCollectCachesDriverReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	reads := d.iwpriv()
-	if len(reads) != 5 { // ra0 stainfo, stacountinfo, mibinfo; rai0 stainfo, bgndscaninfo
+	if len(reads) != 6 { // ra0 stainfo, stacountinfo, staretry, mibinfo; rai0 stainfo, bgndscaninfo
 		t.Fatalf("first Collect ran %v", reads)
 	}
 	ng := radioOf(s, "ng")
@@ -266,8 +266,8 @@ func TestCollectCachesDriverReads(t *testing.T) {
 	if s, err = c.Collect(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := d.iwpriv(); len(got) != 5 {
-		t.Errorf("Collect within the cache time ran %v", got[5:])
+	if got := d.iwpriv(); len(got) != 6 {
+		t.Errorf("Collect within the cache time ran %v", got[6:])
 	}
 	if v := radioOf(s, "ng").VAPs[0]; v.Stats["tx_bytes"] != 777 || len(v.Stations) == 0 {
 		t.Errorf("cached Collect: ra0 tx_bytes %d, %d stations", v.Stats["tx_bytes"], len(v.Stations))
@@ -283,8 +283,8 @@ func TestCollectCachesDriverReads(t *testing.T) {
 	if _, err = c.Collect(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := d.iwpriv(); len(got) != 9 {
-		t.Errorf("Collect after the cache time: %d iwpriv calls, want 9", len(got))
+	if got := d.iwpriv(); len(got) != 10 {
+		t.Errorf("Collect after the cache time: %d iwpriv calls, want 10 (staretry not again)", len(got))
 	}
 	// Invalidate (after an apply): read again at once (mibinfo still not)
 	c.Invalidate()
@@ -292,8 +292,8 @@ func TestCollectCachesDriverReads(t *testing.T) {
 	if _, err = c.Collect(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := d.iwpriv(); len(got) != 13 {
-		t.Errorf("Collect after Invalidate: %d iwpriv calls, want 13", len(got))
+	if got := d.iwpriv(); len(got) != 14 {
+		t.Errorf("Collect after Invalidate: %d iwpriv calls, want 14", len(got))
 	}
 	// the counters reading fails: the stations keep their last counts (a
 	// drop to 0 would count all their traffic again)
@@ -310,8 +310,8 @@ func TestCollectCachesDriverReads(t *testing.T) {
 			}
 		}
 	}
-	if got := d.iwpriv(); len(got) != 17 {
-		t.Fatalf("%d iwpriv calls, want 17", len(got))
+	if got := d.iwpriv(); len(got) != 18 {
+		t.Fatalf("%d iwpriv calls, want 18", len(got))
 	}
 	// a site survey runs: the last reading stands
 	c.scanning.Store(true)
@@ -320,8 +320,8 @@ func TestCollectCachesDriverReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.scanning.Store(false)
-	if got := d.iwpriv(); len(got) != 17 {
-		t.Errorf("Collect during a survey asked the driver: %v", got[17:])
+	if got := d.iwpriv(); len(got) != 18 {
+		t.Errorf("Collect during a survey asked the driver: %v", got[18:])
 	}
 }
 

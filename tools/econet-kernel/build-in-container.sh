@@ -3,11 +3,12 @@
 #
 # Runs inside the image of ./Dockerfile (build-modules.sh starts it), with
 # the repository at /src (read-only) and the output directory at /out.
-# Builds the JioFiber JCOW414's two optional kernel modules:
+# Builds the JioFiber JCOW414's optional kernel modules:
 #
 #   mt7603roam.ko  MediaTek's MT7603 driver (module mt76x3_ap) from
 #                  padavan-ng, pinned below, with tools/mt7603/mt7603roam.patch
 #   udeco_rl.ko    the agent's speed-limit policer (tools/udeco_rl)
+#   udeco_txstat.ko the 5 GHz per-station TX counts (tools/udeco_txstat)
 #
 # against vanilla linux-3.18.21 from kernel.org (pinned by sha256) with the
 # unit's config (linux-3.18.21.config) and its sk_buff layout (econet_skb.py).
@@ -91,4 +92,9 @@ mkdir $W/rl && cp /src/tools/udeco_rl/udeco_rl.c /src/tools/udeco_rl/Makefile $W
 make -s M=$W/rl KCFLAGS="-Werror" modules
 strip_out $W/rl/udeco_rl.ko udeco_rl
 
-cd /out && sha256sum mt7603roam.ko mt7603roam.ko.gz udeco_rl.ko udeco_rl.ko.gz > SHA256SUMS && cat SHA256SUMS
+echo "== build udeco_txstat.ko"
+mkdir $W/ts && cp /src/tools/udeco_txstat/udeco_txstat.c /src/tools/udeco_txstat/Makefile $W/ts/
+make -s M=$W/ts KCFLAGS="-Werror" modules
+strip_out $W/ts/udeco_txstat.ko udeco_txstat
+
+cd /out && sha256sum mt7603roam.ko mt7603roam.ko.gz udeco_rl.ko udeco_rl.ko.gz udeco_txstat.ko udeco_txstat.ko.gz > SHA256SUMS && cat SHA256SUMS

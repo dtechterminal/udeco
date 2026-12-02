@@ -11,6 +11,10 @@ built for the unit's EcoNet 3.18.21 kernel. It adds to 2.4 GHz:
   Decos), in the Decos' mobility domains;
 - 802.11k neighbour lists and 802.11v BSS transition requests set by the
   agent; U-APSD; the off-channel scan the agent's RF scans use;
+- per-client TX retries: `iwpriv ra0 show staretry` prints each
+  station's MPDU attempts and failed attempts since its association (the
+  WTBL counts the driver reads every rate-adaptation pass, summed), which
+  the agent reports as the client's TX retries;
 - fixes for this board: the EcoNet PCIe init and IRQ unmask, Jio's profile
   path and calibration file, a module reference leak on a failed open.
 

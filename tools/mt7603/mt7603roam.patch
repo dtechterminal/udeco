@@ -62,7 +62,15 @@ diff --color -ruN a/mt76x3/ap/ap_cfg.c b/mt76x3/ap/ap_cfg.c
  INT Set_AutoChannelSel_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg);
  
  #ifdef AP_PARTIAL_SCAN_SUPPORT
-@@ -777,6 +778,7 @@
+@@ -315,6 +316,7 @@
+ INT Set_BADecline_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg);
+ #ifdef DBG
+ INT Show_StaCount_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg);
++INT Show_StaRetry_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg);
+ INT Show_StaSecurityInfo_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg);
+ INT Show_DriverInfo_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg);
+ static INT show_apcfg_info(RTMP_ADAPTER *pAd, RTMP_STRING *arg);
+@@ -777,6 +779,7 @@
  	{"KickStaRssiLow",				Set_AP_KickStaRssiLow_Proc},
  #ifdef AP_SCAN_SUPPORT
  	{"SiteSurvey",					Set_SiteSurvey_Proc},
@@ -70,7 +78,7 @@ diff --color -ruN a/mt76x3/ap/ap_cfg.c b/mt76x3/ap/ap_cfg.c
  	{"AutoChannelSel",				Set_AutoChannelSel_Proc},
  	{"ACSCheckTime",				Set_AutoChannelSelCheckTime_Proc},
  #ifdef AP_PARTIAL_SCAN_SUPPORT
-@@ -1134,6 +1136,9 @@
+@@ -1134,6 +1137,9 @@
  	{"BcnReqRandInt",				Set_BeaconReq_RandInt_Proc},
  	{"LinkReq",						Set_LinkMeasureReq_Proc},
  	{"RrmEnable",					Set_Dot11kRRM_Enable_Proc},
@@ -80,7 +88,7 @@ diff --color -ruN a/mt76x3/ap/ap_cfg.c b/mt76x3/ap/ap_cfg.c
  	{"TxReq",						Set_TxStreamMeasureReq_Proc},
  
  
-@@ -1160,7 +1165,11 @@
+@@ -1160,7 +1166,11 @@
  	{"ftr0khid",					Set_FT_R0khid},
  	{"ftric",						Set_FT_RIC},
  	{"ftotd",						Set_FT_OTD},
@@ -92,7 +100,15 @@ diff --color -ruN a/mt76x3/ap/ap_cfg.c b/mt76x3/ap/ap_cfg.c
  
  #ifdef RTMP_EFUSE_SUPPORT
  	{"efuseLoadFromBin",			set_eFuseLoadFromBin_Proc}, /* For backward compatible, the usage is the same as bufferLoadFromBin + bufferWriteBack */
-@@ -1521,6 +1530,7 @@
+@@ -1474,6 +1484,7 @@
+ 	{"sta_tr",				Show_sta_tr_proc},
+ 	{"peerinfo", 			show_stainfo_proc},
+ 	{"stacountinfo",			Show_StaCount_Proc},
++	{"staretry",			Show_StaRetry_Proc},	/* udeco */
+ 	{"stasecinfo", 			Show_StaSecurityInfo_Proc},
+ 	{"descinfo",			Show_DescInfo_Proc},
+ 	{"driverinfo", 			Show_DriverInfo_Proc},
+@@ -1521,6 +1532,7 @@
  #endif /* DOT11R_FT_SUPPORT */
  #ifdef DOT11K_RRM_SUPPORT
  	{"rrminfo",				RRM_InfoDisplay_Proc},
@@ -100,7 +116,7 @@ diff --color -ruN a/mt76x3/ap/ap_cfg.c b/mt76x3/ap/ap_cfg.c
  #endif /* DOT11K_RRM_SUPPORT */
  #ifdef AP_QLOAD_SUPPORT
  	{"qload",				Show_QoSLoad_Proc},
-@@ -3325,6 +3335,41 @@
+@@ -3325,6 +3337,41 @@
  #endif		
  #endif
  
@@ -142,7 +158,7 @@ diff --color -ruN a/mt76x3/ap/ap_cfg.c b/mt76x3/ap/ap_cfg.c
  #ifdef CONFIG_DOT11V_WNM
  #ifndef WAPP_SUPPORT
  	case OID_802_11_WNM_COMMAND:
-@@ -3791,6 +3836,14 @@
+@@ -3791,6 +3838,14 @@
  
      switch(cmd)
      {
@@ -157,6 +173,40 @@ diff --color -ruN a/mt76x3/ap/ap_cfg.c b/mt76x3/ap/ap_cfg.c
  #ifdef ACS_CTCC_SUPPORT
  	case OID_802_11_GET_ACS_CHANNEL_SCORE:
  		{
+@@ -8460,6 +8515,33 @@
+ 	return TRUE;
+ }
+ 
++
++/*
++	udeco: each associated station's MPDU transmit attempts and failed
++	attempts since its association (the WTBL counts AsicTxCntUpdate reads
++	every rate-adaptation pass and sums), for the agent's per-client TX
++	retries:
++
++	MAC                AID TxMpdu               TxMpduFail
++*/
++INT Show_StaRetry_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
++{
++	INT i;
++
++	printk("\n%-19s%-4s%-21s%-21s\n", "MAC", "AID", "TxMpdu", "TxMpduFail");
++	for (i = 0; i < MAX_LEN_OF_MAC_TABLE; i++)
++	{
++		PMAC_TABLE_ENTRY pEntry = &pAd->MacTab.Content[i];
++
++		if (IS_ENTRY_CLIENT(pEntry) && (pEntry->Sst == SST_ASSOC))
++			printk("%02X:%02X:%02X:%02X:%02X:%02X  %-4d%-21llu%-21llu\n",
++				PRINT_MAC(pEntry->Addr), (int)pEntry->Aid,
++				(unsigned long long)pEntry->udeco_tx_mpdu,
++				(unsigned long long)pEntry->udeco_tx_mpdu_fail);
++	}
++	return TRUE;
++}
++
+ 
+ INT Show_StaSecurityInfo_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
+ {
 diff --color -ruN a/mt76x3/ap/ap_ftkd.c b/mt76x3/ap/ap_ftkd.c
 --- a/mt76x3/ap/ap_ftkd.c	2026-11-23 15:55:21
 +++ b/mt76x3/ap/ap_ftkd.c	2026-11-22 23:50:45
@@ -1759,6 +1809,19 @@ diff --color -ruN a/mt76x3/common/wnm.c b/mt76x3/common/wnm.c
  			pBssEntry = &pAd->ScanTab.BssEntry[bss_index];
  			if (p_info->regclass == 0)
  				p_info->regclass = pBssEntry->RegulatoryClass;
+diff --color -ruN a/mt76x3/hw_ctrl/cmm_asic_mt.c b/mt76x3/hw_ctrl/cmm_asic_mt.c
+--- a/mt76x3/hw_ctrl/cmm_asic_mt.c	2026-11-23 15:55:21
++++ b/mt76x3/hw_ctrl/cmm_asic_mt.c	2026-12-02 00:00:00
+@@ -2461,6 +2461,9 @@
+ 		pTxInfo->Rate5TxCnt = tx_cnt_info.wtbl_2_d6.field.rate_5_tx_cnt;
+ 
+ 		pTxInfo->RateIndex = tx_cnt_info.wtbl_2_d9.field.rate_idx;
++		/* udeco: the read cleared the hardware counts; keep their sum */
++		pEntry->udeco_tx_mpdu += pTxInfo->TxCount;
++		pEntry->udeco_tx_mpdu_fail += pTxInfo->TxFailCount;
+ /*
+ 		if ( pTxInfo->TxFailCount == 0 )
+ 			pEntry->OneSecTxNoRetryOkCount += pTxInfo->TxSuccessCount;
 diff --color -ruN a/mt76x3/include/ft.h b/mt76x3/include/ft.h
 --- a/mt76x3/include/ft.h	2026-11-23 15:55:21
 +++ b/mt76x3/include/ft.h	2026-11-23 00:20:47
@@ -2064,7 +2127,19 @@ diff --color -ruN a/mt76x3/include/rt_os_util.h b/mt76x3/include/rt_os_util.h
 diff --color -ruN a/mt76x3/include/rtmp.h b/mt76x3/include/rtmp.h
 --- a/mt76x3/include/rtmp.h	2026-11-23 15:55:21
 +++ b/mt76x3/include/rtmp.h	2026-11-23 00:04:30
-@@ -4459,9 +4459,18 @@
+@@ -3159,6 +3159,11 @@
+ 
+ 	UINT32 ContinueTxFailCnt;
+ 	UINT32 TxSucCnt;
++	/* udeco: the WTBL's per-station MPDU attempt and failed-attempt counts
++	   (cleared on read), summed since association by AsicTxCntUpdate; printed
++	   by "iwpriv raN show staretry" */
++	UINT64 udeco_tx_mpdu;
++	UINT64 udeco_tx_mpdu_fail;
+ 	ULONG TimeStamp_toTxRing;
+ 
+ /*==================================================== */
+@@ -4459,8 +4464,17 @@
  	RALINK_TIMER_STRUCT APScanTimer;
  #endif /* CONFIG_AP_SUPPORT */
  	PARTIAL_SCAN PartialScan;
@@ -2078,12 +2153,11 @@ diff --color -ruN a/mt76x3/include/rtmp.h b/mt76x3/include/rtmp.h
 +#define OFFCH_IDLE	0
 +#define OFFCH_START	1
 +#define OFFCH_COMPLETE	2
- 
 +
+ 
  #ifdef MULTI_CLIENT_SUPPORT
  #define TX_SWQ_FIFO_LEN	1024 /*4096*/
- #else
-@@ -6809,7 +6818,9 @@
+@@ -6809,7 +6823,9 @@
  INT wdev_tx_pkts(NDIS_HANDLE dev_hnd, PPNDIS_PACKET pkt_list, UINT pkt_cnt, struct wifi_dev *wdev);
  struct wifi_dev *WdevSearchByAddress(RTMP_ADAPTER *pAd, UCHAR *Address);
  struct wifi_dev *wdev_search_by_address(RTMP_ADAPTER *pAd, UCHAR *Address);

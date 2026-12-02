@@ -45,6 +45,17 @@
 # keeps the vendor driver). Steps go to $D/guard.events. Off for one boot
 # with $D/force-observe; for good: rm $D/mt7603wpa3.ko.gz. deploy/jio-ap.sh
 # --driver installs it, keeping the one it replaces as $D/mt7603wpa3.ko.gz.prev.
+#
+# The 5 GHz TX statistics module (txstat5g): with $D/udeco_txstat.ko.gz
+# present, once per boot before the first agent start, udeco_txstat
+# (tools/udeco_txstat) is loaded and /proc/udeco_txstat read once. It calls
+# into the MT7663 driver built into Jio's kernel, so it is kept on a short
+# leash: $D/udeco_txstat.pending is written before the insmod and removed
+# after the first read. A failed insmod or read, or a boot that finds the
+# pending mark (the unit went down in between), unloads it and writes
+# $D/udeco_txstat.failed, which turns it off until removed. Steps go to
+# $D/guard.events. Off for one boot with $D/force-observe; for good:
+# rm $D/udeco_txstat.ko.gz. deploy/jio-ap.sh --txstat-module installs it.
 D=${UDECO_D:-/flash2/udeco}
 R=${UDECO_R:-/tmp/udeco-bin}
 A=${UDECO_A:-/tmp/udeco} # the agent's run directory
@@ -269,9 +280,45 @@ drv2g() {
 	return 0
 }
 
+# txstat5g loads the 5 GHz TX statistics module (see the top).
+txstat5g() {
+	K=$D/udeco_txstat.ko.gz
+	[ -f $K ] && [ ! -f $D/udeco_txstat.failed ] && [ ! -f $D/force-observe ] && [ ! -f $R/txstat5g.done ] || return 0
+	: > $R/txstat5g.done
+	ev() { echo "$(date '+%Y-%m-%d %H:%M:%S') up=$(cut -d. -f1 $UP) txstat5g: $*" >> $D/guard.events; }
+	fail() {
+		echo "$(date '+%Y-%m-%dT%H:%M:%S') $*" > $D/udeco_txstat.failed
+		rm -f $D/udeco_txstat.pending
+		ev "FAILED ($*): $D/udeco_txstat.failed turns it off"
+	}
+	if [ -f $D/udeco_txstat.pending ]; then
+		fail "the unit went down while it was being loaded ($(cat $D/udeco_txstat.pending))"
+		return 0
+	fi
+	grep -q "^udeco_txstat " ${UDECO_PROC_MODULES:-/proc/modules} && return 0
+	gunzip -c $K > $R/udeco_txstat.ko || { fail "gunzip"; rm -f $R/udeco_txstat.ko; return 0; }
+	date '+%Y-%m-%dT%H:%M:%S' > $D/udeco_txstat.pending; sync
+	if ! insmod $R/udeco_txstat.ko; then
+		rm -f $R/udeco_txstat.ko
+		fail "insmod (another kernel?)"
+		return 0
+	fi
+	rm -f $R/udeco_txstat.ko
+	if ! head -n 1 ${UDECO_TXSTAT_PROC:-/proc/udeco_txstat} | grep -q "^udeco_txstat 1 "; then
+		rmmod udeco_txstat 2>/dev/null
+		fail "first read"
+		return 0
+	fi
+	rm -f $D/udeco_txstat.pending; sync
+	ev "udeco_txstat loaded"
+	return 0
+}
+
 [ "$1" = guard ] && { guard; exit 0; }
 # "start.sh drv2g": the swap alone (tests; by hand, after rm $R/drv2g.done)
 [ "$1" = drv2g ] && { mkdir -p $R; drv2g; exit 0; }
+# "start.sh txstat5g": the module alone (tests; by hand, after rm $R/txstat5g.done)
+[ "$1" = txstat5g ] && { mkdir -p $R; txstat5g; exit 0; }
 
 [ -f $D/udeco-ap.json ] && [ -f $D/udeco-ap.gz ] || exit 0
 mkdir -p $R && chmod 700 $R
@@ -285,6 +332,7 @@ while [ -f $D/start.sh ]; do
 	unlock
 	# once a boot (a busy vendor module: again, up to 3 times), never under a running agent
 	drv2g
+	txstat5g
 	if [ ! -x $R/udeco-ap ]; then
 		gunzip -c $D/udeco-ap.gz > $R/udeco-ap.tmp && chmod 755 $R/udeco-ap.tmp && mv $R/udeco-ap.tmp $R/udeco-ap || { sleep 60; continue; }
 	fi

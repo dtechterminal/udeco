@@ -27,9 +27,10 @@
 # kernel and rootfs: packaging/deco/README.md explains why a private
 # release repository is the better target.
 #
-# The JioFiber JCOW414 also gets its two optional kernel modules
-# (tools/econet-kernel/build-modules.sh: the rebuilt MT7603 2.4 GHz driver
-# and the speed-limit policer), reproducible from the commit, released as
+# The JioFiber JCOW414 also gets its optional kernel modules
+# (tools/econet-kernel/build-modules.sh: the rebuilt MT7603 2.4 GHz driver,
+# the speed-limit policer and the 5 GHz TX statistics module),
+# reproducible from the commit, released as
 # <module>-jio-jcow414.ko.gz.
 #
 # A new device gets its own deploy script (deploy/<device>-ap.sh with

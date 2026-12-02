@@ -62,6 +62,13 @@
 #                    (udeco_rl-jio-jcow414.ko.gz) as /flash2/udeco/
 #                    udeco_rl.ko.gz; the agent loads it while a limit is set
 #                    with "rate_limits": true, the new file from its next load
+#   --txstat-module FILE
+#                    also install the optional 5 GHz TX statistics module
+#                    (udeco_txstat-jio-jcow414.ko.gz) as /flash2/udeco/
+#                    udeco_txstat.ko.gz; jio-start.sh txstat5g loads it once
+#                    per boot (from the next reboot, or run
+#                    "/flash2/udeco/start.sh txstat5g" now) and the agent
+#                    reports 5 GHz per-client TX retries from it
 #
 # With a module and the agent already this build, only the module is
 # installed (the agent is not restarted). To remove the driver for good:
@@ -101,7 +108,7 @@ MIN_SPARE_KB=1024 # /flash2 free after the download, beyond the new gzip
 
 host=$ALLOWED_HOST ucg=$SITE_GATEWAY port=18080
 force_host=0 force=0 preflight_only=0 build_only=0
-driver= rlmod=
+driver= rlmod= tsmod=
 
 usage() { header_text "$0" >&2; exit 2; }
 die() { echo "jio-ap: $*" >&2; exit 1; }
@@ -117,6 +124,7 @@ while [ $# -gt 0 ]; do
 	--build-only) build_only=1 ;;
 	--driver) [ $# -ge 2 ] || usage; driver=$2; shift ;;
 	--rate-limit-module) [ $# -ge 2 ] || usage; rlmod=$2; shift ;;
+	--txstat-module) [ $# -ge 2 ] || usage; tsmod=$2; shift ;;
 	-h | --help) usage ;;
 	*) echo "jio-ap: unknown argument $1" >&2; usage ;;
 	esac
@@ -144,6 +152,7 @@ check_module() {
 }
 [ -z "$driver" ] || { check_module "$driver" mt76x3_ap; driver=$(cd "$(dirname "$driver")" && pwd)/$(basename "$driver"); }
 [ -z "$rlmod" ] || { check_module "$rlmod" udeco_rl; rlmod=$(cd "$(dirname "$rlmod")" && pwd)/$(basename "$rlmod"); }
+[ -z "$tsmod" ] || { check_module "$tsmod" udeco_txstat; tsmod=$(cd "$(dirname "$tsmod")" && pwd)/$(basename "$tsmod"); }
 
 cd "$(dirname "$0")/.."
 
@@ -268,12 +277,13 @@ printf '%s\n' "$pre" | grep -qx "HAVE $DIR/udeco-ap.json" || die "$DIR/udeco-ap.
 need_kb=$((gz_kb + MIN_SPARE_KB))
 [ -z "$driver" ] || need_kb=$((need_kb + $(kb_local "$driver")))
 [ -z "$rlmod" ] || need_kb=$((need_kb + $(kb_local "$rlmod")))
+[ -z "$tsmod" ] || need_kb=$((need_kb + $(kb_local "$tsmod")))
 [ -n "$free" ] && [ "$free" -ge $need_kb ] || die "/flash2 has ${free:-?} kB free, need $need_kb; nothing changed"
 [ "$supervised" = 1 ] || die "start.sh is not running on the unit: nothing would start the new agent; nothing changed"
 echo "  $arch, /flash2 $free kB free, agent pid ${old_pid:-none}, installed gzip ${old_md5:-none}"
 agent=1
 if [ "$old_md5" = "$gz_md5" ] && [ "$force" != 1 ]; then
-	if [ -z "$driver$rlmod" ]; then
+	if [ -z "$driver$rlmod$tsmod" ]; then
 		echo "the unit already has this build (gzip md5 $gz_md5); nothing to do (--force reinstalls)"
 		exit 0
 	fi
@@ -303,6 +313,7 @@ serve() {
 [ "$agent" = 0 ] || serve "$OUT.gz" udeco-ap.gz
 [ -z "$driver" ] || serve "$driver" mt7603wpa3.ko.gz
 [ -z "$rlmod" ] || serve "$rlmod" udeco_rl.ko.gz
+[ -z "$tsmod" ] || serve "$tsmod" udeco_txstat.ko.gz
 # python3's http.server, only this directory, only the LAN address, at
 # most 10 minutes even if this script dies before its cleanup
 ucg_sh "cd $srv || exit 1; nohup timeout 600 python3 -m http.server $port --bind $ucg </dev/null >/dev/null 2>&1 & echo \$! > $srv/http.pid"
@@ -349,6 +360,13 @@ fi
 if [ -n "$rlmod" ]; then
 	install_module udeco_rl.ko.gz "$rlmod" "the speed-limit module"
 	echo "  the agent loads it the next time a limit is set with rate_limits on"
+fi
+if [ -n "$tsmod" ]; then
+	install_module udeco_txstat.ko.gz "$tsmod" "the 5 GHz TX statistics module"
+	# a new module gets another try (a pending mark is from the old one)
+	ap "rm -f $DIR/udeco_txstat.failed $DIR/udeco_txstat.pending" 30 >/dev/null
+	echo "  loaded from the next reboot of the unit, or now: $DIR/start.sh txstat5g"
+	echo "  to remove it: rmmod udeco_txstat; rm $DIR/udeco_txstat.ko.gz"
 fi
 if [ "$agent" = 0 ]; then
 	echo "done (the agent was already this build)"
