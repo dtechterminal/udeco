@@ -35,6 +35,8 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"time"
+
+	"github.com/dtechterminal/udeco/internal/decosys"
 )
 
 // firmwareBuild: a udeco firmware build (build tag udecofw).
@@ -45,9 +47,19 @@ const defaultSSHDPort = 22
 
 // firmwareConfig fixes the keys udeco firmware does not let vary, after
 // the config loaded (each change is a line for the start log): takeover
-// and apply on, no hand-back, no login lock.
+// and apply on, no hand-back, no login lock, and SSH on port 22 for a
+// config carried over from TP-Link's firmware.
 func firmwareConfig(c *Config) []string {
 	var notes []string
+	if c.SSHDPort == decosys.DefaultSSHDPort {
+		// the stock deployment's default (TP-Link's dropbear held 22),
+		// carried over in the config a unit kept on /tp_data when it was
+		// flashed: Device SSH from the Network app and plain ssh found
+		// nothing on 22 (all three Decos, 2026-12-02). 22 is the agent's on
+		// udeco firmware; another port chosen on purpose is kept.
+		c.SSHDPort = defaultSSHDPort
+		notes = append(notes, fmt.Sprintf("sshd_port %d: TP-Link firmware's default, carried over; port 22 on udeco firmware (Device SSH as on a UniFi AP)", decosys.DefaultSSHDPort))
+	}
 	if !c.Takeover {
 		c.Takeover = true
 		notes = append(notes, "takeover: always on in udeco firmware (there is no TP-Link stack to observe)")

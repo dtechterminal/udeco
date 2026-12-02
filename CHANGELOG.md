@@ -15,6 +15,17 @@ How sure each feature is:
 
 ## Unreleased
 
+### Deco X20
+
+- **Fixed: Device SSH answered on port 2222, not 22, on udeco firmware.**
+  A unit flashed from TP-Link's firmware kept its stock config, whose
+  `sshd_port` was 2222 (TP-Link's own SSH server held 22 then). So the
+  Network app's Device SSH, with its password and keys, worked only on
+  2222, and plain `ssh` to the AP found nothing. udeco firmware now moves
+  a carried-over 2222 to 22 at start-up and logs it; a port set on purpose
+  is kept. Bedroom moved to 22 by hand on 2026-12-02 (Device SSH login
+  for the site user on 22 verified from the LAN).
+
 ## v0.3.11 (2026-12-02)
 
 Per-client TX retries now work on the Garage (JioFiber JCOW414) on both

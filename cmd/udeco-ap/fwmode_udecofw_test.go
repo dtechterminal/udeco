@@ -77,6 +77,35 @@ func TestFirmwareConfig(t *testing.T) {
 	}
 }
 
+// A config carried over from TP-Link's firmware keeps the stock agent's
+// sshd_port 2222: udeco firmware moves it to 22, so Device SSH from the
+// Network app works on the usual port. A port chosen on purpose stays.
+func TestFirmwareConfigSSHDPort(t *testing.T) {
+	for _, tc := range []struct {
+		json  string
+		want  int
+		notes int
+	}{
+		{`"sshd_port":2222`, 22, 1},
+		{`"sshd_port":22`, 22, 0},
+		{`"sshd_port":2300`, 2300, 0},
+	} {
+		p := filepath.Join(t.TempDir(), "udeco-ap.json")
+		os.WriteFile(p, []byte(`{"inform_url":"http://192.168.0.1:8080/inform","console_ip":"192.168.0.1","takeover":true,"apply":true,"login_lock":false,`+tc.json+`}`), 0o600)
+		c, err := loadConfig(p)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.json, err)
+		}
+		notes := firmwareConfig(c)
+		if c.SSHDPort != tc.want || len(notes) != tc.notes {
+			t.Errorf("%s: sshd_port %d, notes %q; want %d and %d note(s)", tc.json, c.SSHDPort, notes, tc.want, tc.notes)
+		}
+		if err := c.validate(); err != nil {
+			t.Errorf("%s: after firmwareConfig: %v", tc.json, err)
+		}
+	}
+}
+
 // A crash loop backs off 1, 2, 4 ... 60 minutes, reboots once after three
 // back-offs (recorded on flash: never again until the record is cleared),
 // never forces observe and never writes the force-observe marker; a
