@@ -40,9 +40,7 @@ name: build
 
 on:
   push:
-    # main always gets the same commit as deco, so building it too would
-    # only repeat this run
-    branches: [deco]
+    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
