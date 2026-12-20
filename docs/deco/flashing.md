@@ -95,8 +95,9 @@ The image holds no one's SSH keys. Two ways in exist:
 - **Rescue SSH** (port 2022, keys only): the way in when the controller is
   unreachable. It opens after 10 minutes without the controller, or for 30
   minutes after a short press of the reset button. It admits the public keys
-  in `/tp_data/udeco/rescue_authorized_keys` (one per line), which survive
-  a factory reset. Add yours while Device SSH works:
+  in `/tp_data/udeco/rescue_authorized_keys` (one per line). A factory
+  reset deletes that file, so add your key again after one. Add yours
+  while Device SSH works:
 
   ```sh
   echo 'ssh-ed25519 AAAA... you@laptop' >>/tp_data/udeco/rescue_authorized_keys
