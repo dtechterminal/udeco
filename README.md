@@ -38,6 +38,9 @@ The same agent also runs a JioFiber JCOW414 router as a plain UniFi AP, on
 the router's own firmware
 ([second platform](#second-platform-jiofiber-jcow414)).
 
+The TP-Link RE200 v5 range extender has a firmware of its own, a small program
+without Linux: [firmware/re200v5](firmware/re200v5/README.md).
+
 > **Tested setup.** Three Deco X20 V2 units on wired backhaul, adopted into
 > UniFi Network 11.1 (11.1.50, later 11.1.61) on a UniFi Cloud Gateway, as
 > U6-Lites until 1 Dec 2026 and as U6 In-Walls since. They
@@ -60,7 +63,7 @@ short:
    broadcasts nothing.
 3. Give every unit an **Ethernet uplink**. There is no wireless mesh.
 4. Download `udeco-fw-deco-x20-<version>.bin` and `SHA256SUMS` from the
-   [latest release](https://github.com/dtechterminal/udeco/releases/latest)
+   [v0.3.13 release](https://github.com/dtechterminal/udeco/releases/tag/v0.3.13)
    and check them (`sha256sum -c --ignore-missing SHA256SUMS`).
 5. Connect a computer straight to the Deco, set it to `192.168.0.2/24`, hold
    reset while powering on until the LED blinks green, open
@@ -783,6 +786,7 @@ udeco firmware for it is only a design so far
 |---|---|
 | `cmd/udeco-ap` | the agent: inform loop, adoption, config, actions; `*_udecofw.go` are the firmware build's (factory default, crash loop, DHCP, LED, updates) |
 | `firmware/deco-x20` | the firmware image's inputs: the rootfs overlay, the strip list, the stock image's pin (`stock.lock`), the release public key and the owner's rescue keys (`rescue_authorized_keys.pub`) |
+| `firmware/re200v5` | udeco for the TP-Link RE200 v5: one program without Linux, its recovery loader and their build ([README](firmware/re200v5/README.md)); not built by CI |
 | `tools/deco-fw` | the Deco X20 firmware build (`build.sh`, `ci-build.sh`, `deco_fw_tool.py`), and `genkey.sh` (the release signing key) |
 | `internal/fwbundle`, `cmd/udeco-fwsign` | the signed release bundle (firmware image or agent, manifest, ed25519 signature): its format and checks, and the tool that makes, signs and verifies it |
 | `internal/fwupdate` | the updater: GitHub release checks, the signed download, the `bcm_flasher` install on udeco firmware, the stock agent swap, and the A/B writer (gated off) |

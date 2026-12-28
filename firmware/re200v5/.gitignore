@@ -1,0 +1,5 @@
+out/
+__pycache__/
+os/page.inc
+os/font.inc
+os/sshkey.inc
