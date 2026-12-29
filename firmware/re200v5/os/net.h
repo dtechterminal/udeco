@@ -36,6 +36,9 @@ void net_vlan_ask(int vid);              /* sends a question any DHCP server the
 void net_ask_parents(void);             /* UniFi discovery: devices answer with their own address */
 void mat_up(uint8_t *f, uint32_t n, const uint8_t *me);
 int mat_down(uint8_t *f, uint32_t n);
+void mat_tick(void);
+void mat_forget(const uint8_t *mac, int away);
+void mat_again(void);
 /* web server: called with a whole request in c->in; fills the answer */
 #define NCONN 6
 struct conn { uint8_t st, hot, mac[6], ip[4], up, act; uint16_t rp; uint32_t rcv, iss, una, nxt, top, mss, born, at, rto, tries, wnd, got, cap, hn, bn; uint8_t *in; const uint8_t *body; char head[400], text[7000], small[2048]; };

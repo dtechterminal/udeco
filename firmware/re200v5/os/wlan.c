@@ -266,6 +266,8 @@ static const char *cannot(const struct near *a, const struct apnet *n)
 	if (a->sec & SEC_ODD && (sae || a->sec & SEC_PMF)) return "it protects its management frames in a way that is not supported";
 	return !(a->sec & SEC_CCMP) ? "it offers only the old TKIP encryption; set the router to WPA2 with AES" : 0;         /* TKIP for its broadcasts alone is fine */
 }
+/* After a restart the parent may still hold our old connection and refuse the first try. An ordinary network would then keep us for minutes, so the mesh gets two more tries first */
+static int mtries; static uint32_t patient;
 static int have_target(void) { for (int i = 0; i < NWANT; i++) if (want(i)) return 1; return 0; }
 static int still_wanted(void)           /* what we are joined to, after the settings changed */
 {
@@ -287,6 +289,7 @@ static int join_best(void)
 	for (struct near *a = near; a < near + nnear; a++) {
 		if (t - a->seen > 60000 || own(a->bssid) || !(n = target(a)) || (a->ch > 14 && !band[1].on)) continue;
 		const char *c = cannot(a, n); if (c) { trouble = c; continue; }
+		if (!n->wds && patient && (int32_t)(patient - t) > 0) { trouble = 0; continue; }
 		int k = rank(a, n); if (!k) { trouble = "the mesh parent chosen in UniFi is not nearby"; continue; }
 		if (a->bad && a->bad - t <= 60000) { if (!strcmp(trouble, "network not found nearby")) trouble = "waiting before the next try"; continue; }
 		if (k > best || (k == best && worth(a) > worth(b))) { b = a; best = k; }
@@ -351,6 +354,7 @@ static void plan(void)
 		if (air != role) {
 			logf_("role: %s", air ? "extender, home network over Wi-Fi" : "access point, home network over the cable"); role = wlan_air = air;
 			if (uplink.st) up_leave("changing role");
+			serve_none();           /* the first network has another address in the other role */
 			joining = 0; lost = t; next = t; look_again();
 		}
 		again = 0; net_role(air, app_mode()); site_nets(); next = lost = t; web_seen = 0; uplink.bad_password = 0; for (int i = 0; i < nnear; i++) near[i].bad = 0;
@@ -366,6 +370,7 @@ static void plan(void)
 	}
 	if (!air) { if (*app_cfg() || *web.ap_ssid || *web.ssid) { serve_ours(0, 0, 0); serve_ours(1, 0, 0); } else serve_hotspot(); return; }
 	if (uplink.st == UP_ON) {
+		static int news; news |= fresh; fresh = news && !wlan_scanning(); if (fresh) news = 0;        /* never away from a network in the middle of a scan: the 5 GHz chip stopped for good when its link was taken down while it was on another channel */
 		joining = 0; lost = next = t; if (fresh && *mesh.ssid && !uplink.wds && mesh_near()) { up_leave("a mesh access point is in reach"); if (mwait < 3600000) mwait *= 2; return; }
 		static uint32_t moved, mv = 600000, weak;       /* changing over costs some seconds: rarely, and more rarely each time */
 		if (fresh && !uplink.g && t - moved > mv && other_band()) { moved = t; if (mv < 14400000) mv *= 2; up_leave("the same network is strong on 5 GHz"); return; }
@@ -374,13 +379,14 @@ static void plan(void)
 			weak = t; for (int i = 0; i < nnear; i++) if (near[i].ch > 14) near[i].bad = (t + 59000) | 1;
 			up_leave("5 GHz is too weak here"); return;
 		}
-		if (uplink.wds) { mwait = 120000; if (vlans_wait(t)) return; }
+		if (uplink.wds) { mtries = 0; mwait = 120000; if (vlans_wait(t)) return; }
 		serve_ours(uplink.g, band[uplink.g].chan, band[uplink.g].width); serve_ours(!uplink.g, 0, 0); return;
 	}
 	if (uplink.st) return;
 	if (joining) {                          /* that did not work */
 		joining = 0; for (int i = 0; i < nnear; i++) if (!memcmp(near[i].bssid, uplink.bssid, 6)) near[i].bad = (t + (uplink.bad_password ? 60000 : 8000)) | 1;
-		trouble = uplink.why; next = t + 1000;
+		trouble = uplink.why; next = t + 1000; patient = 0;
+		if (uplink.wds && !uplink.bad_password && mtries < 2) { mtries++; patient = (t + 6000) | 1; for (int i = 0; i < nnear; i++) if (!memcmp(near[i].bssid, uplink.bssid, 6)) near[i].bad = (t + 1000) | 1; next = t + 1500; }
 	} else if (fresh && (int32_t)(next - t) > 0) next = t;
 	/* somebody is busy with the page: do not pull the hotspot away. A phone that merely sits on it must not keep us from the router */
 	int busy = wlan_hotspot && web_seen && t - web_seen < 180000 && t - next < 600000;

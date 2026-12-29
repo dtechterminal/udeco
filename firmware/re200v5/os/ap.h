@@ -60,7 +60,8 @@ void ap_frame(int g, const uint8_t *f, uint32_t n, const struct rxinfo *r);
 void ap_tick(void);                     /* handshake repeats, silent clients */
 int ap_send(const uint8_t *f, uint32_t n, const struct sta *from, int vid);      /* Ethernet frame towards the clients; 1 = was for a client only */
 void ap_kick(const uint8_t *mac);
-void ap_moved(const uint8_t *mac);      /* a broadcast with this sender came from the home network */
+void net_arrived(const struct sta *s);
+void ap_moved(const uint8_t *mac, int sure);      /* a broadcast with this sender came from the home network */
 int ap_work(void);                      /* a short step of WPA3 arithmetic, to be called again and again from the main loop; 0 = nothing to do */
 /* crypto, for tests */
 void hmac_sha1(const uint8_t *k, uint32_t kn, const uint8_t *d, uint32_t n, uint8_t out[20]);

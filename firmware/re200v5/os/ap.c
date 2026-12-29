@@ -245,8 +245,9 @@ static struct sta *again(int b, const u8 *mac, int rssi)
 	drop(s, 0, "joining again"); return slot(b, mac, rssi);
 }
 /* a broadcast with a client's address came from the home network: it has moved to another access point. A copy of its own frame that ran in
- * a circle comes at once, so only one that has been silent here counts */
-void ap_moved(const u8 *mac) { struct sta *s = find(mac); if (s && s->keyed && !away_of(s->bss) && now_ms() - s->seen > 1000) drop(s, 0, "seen at another access point"); }
+ * a circle comes at once, so only one that has been silent here counts. sure: what our clients send goes up under our own address, so it cannot
+ * be such a copy; only something held back from before the client came here, which is over after a second */
+void ap_moved(const u8 *mac, int sure) { struct sta *s = find(mac); if (s && s->keyed && !away_of(s->bss) && now_ms() - (sure ? s->since : s->seen) > 1000) { drop(s, 0, "seen at another access point"); mat_forget(mac, 1); } }
 void ap_kick(const u8 *mac) { struct sta *s = find(mac); if (s) drop(s, 2, "asked by the controller"); }
 /* Rate ladder, slowest first: value for the radio and kbit/s. A client starts by its signal; delivery reports move it. */
 #define HT(m) (0x80 | (m))
@@ -296,7 +297,7 @@ static void sent(int g, int w, int step, int tries, int ok)
 }
 void wifi2_sent(int w, int step, int tries, int ok, u32 rate) { (void)rate; sent(0, w, step, tries, ok); }
 void wifi5_sent(int w, int step, int tries, int ok, u32 rate) { (void)rate; sent(1, w, step, tries, ok); }
-static void open_port(struct sta *s) { static int once; if (!once) { once = 1; stage(ST_CLIENT); } s->keyed = 1; s->since = now_ms(); w_open(s); logf_("wifi: %02x:%02x:%02x:%02x:%02x:%02x joined%s, %d dBm", s->mac[0], s->mac[1], s->mac[2], s->mac[3], s->mac[4], s->mac[5], band_of(s->bss) ? " on 5 GHz" : "", s->rssi); }
+static void open_port(struct sta *s) { static int once; if (!once) { once = 1; stage(ST_CLIENT); } s->keyed = 1; s->since = now_ms(); w_open(s); mat_forget(s->mac, 0); logf_("wifi: %02x:%02x:%02x:%02x:%02x:%02x joined%s, %d dBm", s->mac[0], s->mac[1], s->mac[2], s->mac[3], s->mac[4], s->mac[5], band_of(s->bss) ? " on 5 GHz" : "", s->rssi); net_arrived(s); }
 
 /* ---- four-way handshake and group key ---- */
 static int kver(int akm) { return akm == 2 ? 2 : akm == 6 ? 3 : 0; }            /* key descriptor version: 0 = the AKM says it */
@@ -626,7 +627,8 @@ static void up_ask(void)                /* authentication or association request
 	n += rates(g, o + n); if (*a->psk) n += up_rsn(o + n);
 	n += abilities(g, o + n, 0); memcpy(o + n, "\xdd\x07\0\x50\xf2\2\0\1\0", 9); n += 9; mgmt(UP, 0, up->mac, o, n);
 }
-static void up_addr(void) { u8 *m = bss[UP].mac; memcpy(m, my_mac, 6); m[0] |= 2; m[0] ^= 5 << 2; }
+/* The device's own address: the controller knows it, and another one would be a second device with the same IP address to it. Our first network on 2.4 GHz takes another meanwhile, see ap_start */
+static void up_addr(void) { u8 *m = bss[UP].mac; memcpy(m, my_mac, 6); if (band[0].n && !memcmp(bss[0].mac, m, 6)) { m[0] |= 2; m[0] ^= 5 << 2; } }          /* never the same one twice */
 void up_probe(int g, const char *ssid)
 {
 	static u8 o[60]; static const u8 none[6]; u32 n = strlen(ssid); if (!uplink.st || uplink.g != g) { up_addr(); if (!band[g].call) { band[g].call = 1; drv[g].station(bss[UP].mac, none); } }        /* the answer comes to this address */
@@ -675,7 +677,7 @@ static void up_bridge(void)
 	u8 f[30] = { 0x48, 3 }; if (!uplink.wds) return;
 	memcpy(f + 4, up->mac, 6); memcpy(f + 10, bss[UP].mac, 6); memcpy(f + 16, up->mac, 6); memcpy(f + 24, bss[UP].mac, 6); DRV(UP)->tx(3, WCID(up), f, 30, DRV(UP)->low, TX_BSS(num(UP)), 0);
 }
-static void up_done(void) { up->keyed = 1; if (uplink.st == UP_ON) return; up_bridge(); uplink.st = UP_ON; uplink.since = up->since = now_ms(); logf_("wifi: uplink to \"%s\" is up%s, %02x:%02x:%02x:%02x:%02x:%02x channel %d, %d dBm", bss[UP].n.ssid, uplink.wds ? " as UniFi mesh" : "", up->mac[0], up->mac[1], up->mac[2], up->mac[3], up->mac[4], up->mac[5], band[uplink.g].chan, up->rssi); }
+static void up_done(void) { up->keyed = 1; if (uplink.st == UP_ON) return; up_bridge(); uplink.st = UP_ON; uplink.since = up->since = now_ms(); mat_again(); logf_("wifi: uplink to \"%s\" is up%s, %02x:%02x:%02x:%02x:%02x:%02x channel %d, %d dBm", bss[UP].n.ssid, uplink.wds ? " as UniFi mesh" : "", up->mac[0], up->mac[1], up->mac[2], up->mac[3], up->mac[4], up->mac[5], band[uplink.g].chan, up->rssi); }
 void up_send(const u8 *e, u32 n) { if (uplink.st == UP_ON) to_sta(up, e, n); }
 void ap_away(int g, int on)
 {
@@ -891,7 +893,7 @@ void ap_start(int g, const struct apnet *a, int count, int chan, int width)
 	band[g].chan = chan; band[g].width = width; if (count > NBSS) count = NBSS;
 	for (int i = 0; i < count; i++) {
 		/* the addresses of one radio differ only in bits 2-5 of the first byte: more its address filter may not manage */
-		struct bss *x = &bss[b0 + i]; x->n = a[i]; memcpy(x->mac, my_mac, 6); if (b0 + i) { x->mac[0] |= 2; x->mac[0] ^= (g * 8 + i) << 2; }
+		struct bss *x = &bss[b0 + i]; x->n = a[i]; memcpy(x->mac, my_mac, 6); if (b0 + i || wan_air) { x->mac[0] |= 2; x->mac[0] ^= (b0 + i ? g * 8 + i : 5) << 2; }
 		if (*a[i].psk && a[i].sae != 2) {
 			struct bss *y = 0; EACH_BSS(k) if (bss[k].n.sae != 2 && !strcmp(bss[k].n.ssid, a[i].ssid) && !strcmp(bss[k].n.psk, a[i].psk)) y = &bss[k];
 			if (y) memcpy(x->pmk, y->pmk, 32); else pbkdf2(a[i].psk, (const u8 *)a[i].ssid, strlen(a[i].ssid), x->pmk);        /* the same on the other band: a second of work saved */
