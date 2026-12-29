@@ -238,6 +238,7 @@ void net_timer(int link)
 	if (link && !was) { memset(lldp, 0, sizeof lldp); said = 0; if (dh.st >= 2) { dh.st = 2; dh.t1 = 0; dh.moved = t | 1; } dh.at = t; dh.wait = 300; if (dh.st == 1) dh.st = 0; }    /* plugged in again: maybe elsewhere */
 	was = link;
 	path_tick(t); if (!link) return;
+	mat_tick();
 	if (!wan_air && *lldp_about && (!said || t - said > 30000)) { said = t | 1; lldp_out(); }
 	if (dh.st == 2 && t - dh.got >= dh.t1) { dh.st = 3; dh.xid = rnd32(); dh.wait = 0; }
 	if (dh.st == 3 && (t - dh.got >= dh.life || (dh.moved && t - dh.moved > 8000))) {       /* many servers stay silent when asked for an address of another network */ logf_("address lost"); memset(&lease, 0, sizeof lease); dh.st = 0; dh.wait = 0; dh.moved = 0; }
@@ -475,7 +476,7 @@ void net_input(const u8 *f, u32 n)      /* from the wire */
 	nst.rxb += n; nst.rxp++;
 	if (f[0] & 1) { nst.rxm++; if (g16(f + 12) == 0x88cc) { if (!wan_air) lldp_in(f, n); return; } }      /* meant for the next device only: no bridge passes it on */
 	if (g16(f + 12) == 0x8100 && !(f = untag(f, &n, 0))) return;
-	if (!wan_air) { if (f[0] & 1) { ap_moved(f + 6); app_heard(f + 6); } if (memcmp(f, my_mac, 6)) ap_send(f, n, 0, 0); if (f[0] & 1 || !memcmp(f, my_mac, 6)) for_us(f, n); return; }
+	if (!wan_air) { if (f[0] & 1) { ap_moved(f + 6, 0); app_heard(f + 6); } if (memcmp(f, my_mac, 6)) ap_send(f, n, 0, 0); if (f[0] & 1 || !memcmp(f, my_mac, 6)) for_us(f, n); return; }
 	if (!lan_wire || f[6] & 1) return;
 	const u8 *g = lease.ok ? arp_find(lease.gw) : 0;
 	if ((g && !memcmp(g, f + 6, 6) && !on_wire(g)) || !memcmp(f + 6, bss[UP].mac, 6) || (BRIDGED && !memcmp(f + 6, my_mac, 6))) { ring(); return; }
@@ -494,6 +495,13 @@ void air_to_wire(const u8 *f, u32 n, const struct sta *s)       /* from a client
 	if (memcmp(f, my_mac, 6)) { wire_out(f, n); if (f[0] & 1 || !lan_wire || !on_wire(f)) to_wan(f, n); if (!(f[0] & 1)) return; }
 	for_us(f, n);
 }
+/* A client has joined: a broadcast with its address, as other access points send it (802.11F, "layer 2 update"). Switches learn the way, and the
+ * access point it came from forgets it; one that does not refuses a client with protected management frames when it comes back. Not where clients go up under our address, see mat.c */
+void net_arrived(const struct sta *s)
+{
+	u8 f[60] = { 255, 255, 255, 255, 255, 255 }; if (bss[s->bss].n.vid < 0 || (wan_air && (!uplink.wds || uplink.st != UP_ON))) return;
+	memcpy(f + 6, s->mac, 6); f[13] = 6; f[15] = 1; f[16] = 0xaf; f[17] = 0x81; f[18] = 1; air_to_wire(f, sizeof f, s);
+}
 void from_up(u8 *f, u32 n)
 {
 	if (!wan_air) return;
@@ -502,7 +510,7 @@ void from_up(u8 *f, u32 n)
 		if (g16(f + 12) == 0x8100 && !(f = untag(f, &n, 1))) return;
 	} else if (!mat_down(f, n)) return;
 	if (f[0] & 1 || !memcmp(f, my_mac, 6)) app_heard(f + 6);
-	if (f[0] & 1) ap_moved(f + 6);
+	if (f[0] & 1) ap_moved(f + 6, !uplink.wds);
 	if (!memcmp(f, my_mac, 6)) { for_us(f, n); return; }
 	if (ap_send(f, n, 0, 0)) return;
 	wire_out(f, n); if (f[0] & 1) for_us(f, n);
